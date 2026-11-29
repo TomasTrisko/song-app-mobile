@@ -393,6 +393,8 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.28); }
   position: relative;
   min-width: 0;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 216px;
   transition: transform 0.18s var(--ease-spring), border-color 0.35s ease, background-color 0.45s ease, box-shadow 0.35s ease;
 }
 .song-card:active { transform: scale(0.97); }
@@ -452,6 +454,8 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.28); }
   width: 100%;
   min-width: 0;
   cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 68px;
   transition: transform 0.16s var(--ease-spring), background-color 0.4s ease, border-color 0.35s ease, box-shadow 0.35s ease;
 }
 .song-row:active { transform: scale(0.98); background: var(--bg-elevated); }
@@ -513,6 +517,8 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.28); }
   background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.08), var(--bg-surface) 60%);
   border: 1px solid var(--border);
   min-width: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 80px;
   cursor: pointer; transition: transform 0.16s var(--ease-spring), background-color 0.45s ease;
 }
 .playlist-card:active { transform: scale(0.98); background: var(--bg-elevated); }
@@ -910,7 +916,7 @@ body.lyrics-lg .lyric-line { font-size: 1.24rem; }
 .fs-lyric-line {
   font-size: 1.52rem; font-weight: 800; line-height: 1.32;
   color: rgba(255, 255, 255, 0.34); cursor: pointer;
-  transform: scale(1); transform-origin: center; will-change: transform;
+  transform: scale(1); transform-origin: center;
   transition: transform 0.28s var(--ease-spring), color 0.24s ease;
 }
 body.lyrics-sm .fs-lyric-line { font-size: 1.24rem; }
