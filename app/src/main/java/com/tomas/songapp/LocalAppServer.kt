@@ -11,11 +11,14 @@ import java.io.*
 import java.net.*
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
 
 class LocalAppServer(private val appContext: Context) {
+
+    private val webAssetCache = ConcurrentHashMap<String, ByteArray>()
 
     private val dataDir = File(appContext.filesDir, "data")
     private val stagingRoot = File(dataDir, "_staging")
@@ -76,6 +79,9 @@ class LocalAppServer(private val appContext: Context) {
         executor = pool
         pool.execute {
             try {
+                // Delay background yt-dlp update so cold launch & audio playback get 100% CPU/network priority
+                Thread.sleep(8000)
+                if (!running) return@execute
                 ensureYoutubeDlInit()
                 updateYoutubeDlOnce()
             } catch (_: Exception) {}
@@ -266,12 +272,14 @@ class LocalAppServer(private val appContext: Context) {
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             try {
+                s.tcpNoDelay = true
                 s.soTimeout = 30000
                 val inp = s.getInputStream()
-                val out = s.getOutputStream()
+                val out = BufferedOutputStream(s.getOutputStream(), 32768)
                 val req = readRequest(inp) ?: return
 
                 routeRequest(req, out)
+                out.flush()
             } catch (_: Exception) {
             }
         }
@@ -1496,17 +1504,23 @@ class LocalAppServer(private val appContext: Context) {
 
     private fun sendFileWithRange(out: OutputStream, req: HttpRequest, file: File, mime: String) {
         val total = file.length()
-        val range = parseRange(req.headers["range"], total)
-        val start = range?.first ?: 0L
-        val end = range?.second ?: (total - 1)
+        val rawRange = parseRange(req.headers["range"], total)
+        val start = rawRange?.first ?: 0L
+        var end = rawRange?.second ?: (total - 1)
+        if (rawRange != null && (mime.startsWith("audio/") || mime.startsWith("video/"))) {
+            end = minOf(end, start + 1048575L, total - 1)
+        }
         val len = maxOf(0L, end - start + 1)
-        val code = if (range != null) 206 else 200
+        val code = if (rawRange != null) 206 else 200
         val sb = StringBuilder()
         sb.append("HTTP/1.1 $code ${statusText(code)}\r\n")
         sb.append("Content-Type: $mime\r\n")
         sb.append("Accept-Ranges: bytes\r\n")
         sb.append("Content-Length: $len\r\n")
-        if (range != null) sb.append("Content-Range: bytes $start-$end/$total\r\n")
+        if (mime.startsWith("image/")) {
+            sb.append("Cache-Control: public, max-age=31536000, immutable\r\n")
+        }
+        if (rawRange != null) sb.append("Content-Range: bytes $start-$end/$total\r\n")
         sb.append("Connection: close\r\n\r\n")
         out.write(sb.toString().toByteArray(StandardCharsets.US_ASCII))
         RandomAccessFile(file, "r").use { raf ->
@@ -1524,6 +1538,25 @@ class LocalAppServer(private val appContext: Context) {
     }
 
     private fun sendAsset(out: OutputStream, req: HttpRequest, assetPath: String, mime: String) {
+        if (assetPath.startsWith("web/")) {
+            try {
+                val bytes = webAssetCache.getOrPut(assetPath) {
+                    appContext.assets.open(assetPath).use { it.readBytes() }
+                }
+                val header = "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: $mime\r\n" +
+                    "Content-Length: ${bytes.size}\r\n" +
+                    "Cache-Control: no-cache\r\n" +
+                    "Connection: close\r\n\r\n"
+                out.write(header.toByteArray(StandardCharsets.US_ASCII))
+                out.write(bytes)
+                out.flush()
+                return
+            } catch (_: Exception) {
+                sendError(out, 404, "Soubor nenalezen")
+                return
+            }
+        }
         // Prefer openFd for uncompressed assets (instant seeking + Range support for audio/images)
         try {
             appContext.assets.openFd(assetPath).use { afd ->
