@@ -90,8 +90,17 @@ const SELECT_OPTIONS = {
 
 const PATCH_NOTES = [
   {
-    version: "v1.2.0",
+    version: "v1.2.1",
     date: "Aktuální verze",
+    items: [
+      "<strong>Vylepšený Shuffle (80 % bez opakování + historie zpět/vpřed):</strong> V režimu Shuffle se nesmí opakovat posledních 80 % přehratelných skladeb v řadě (např. z 10 skladeb min. 8 různých za sebou). Tlačítko Zpět i Další si nyní pamatuje přesnou historii přehraných skladeb.",
+      "<strong>Optimalizace výkonu a baterie:</strong> Okamžité přepínání skladeb bez přerenderování celého seznamu, O(1) vyhledávání skladeb, mezipaměť dynamických barev z obalů, omezení GPU překreslování vizualizéru (30 FPS) a zastavení animační smyčky když není potřeba.",
+      "<strong>Rychlejší lokální server &amp; plynulý scroll:</strong> HTTP cache pro cover obrázky, <code>TCP_NODELAY</code> na lokálním serveru, odložená aktualizace yt-dlp po startu a CSS <code>content-visibility: auto</code> pro plynulé 120Hz scrollování.",
+    ],
+  },
+  {
+    version: "v1.2.0",
+    date: "Předchozí verze",
     items: [
       "<strong>Výkon a baterie na pozadí:</strong> Vizuální efekty a vizualizér se automaticky pozastaví při přechodu na pozadí nebo zhasnutí obrazovky (automatický Lightweight režim).",
       "<strong>Reverb v Lightweight režimu:</strong> Zvukový efekt Reverb zůstává plně funkční i při zapnutém Lightweight režimu.",
@@ -189,7 +198,13 @@ const state = {
   isBackground: false,
   upNextQueue: [],
   shuffleHistory: [],
+  shuffleCursor: -1,
 };
+
+let songMap = new Map();
+function rebuildSongIndex() {
+  songMap = new Map(state.songs.map((s) => [s.id, s]));
+}
 
 const $ = (id) => document.getElementById(id);
 const on = (id, ev, fn) => {
@@ -237,20 +252,19 @@ function formatLrcTime(sec) {
 function renderCoverHtml(song, iconSize = 26) {
   if (state.settings.lightweightMode) return "";
   if (song && song.coverFile) {
-    return `<img src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || "")}" alt="" loading="lazy" />`;
+    return `<img src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || "")}" alt="" loading="lazy" decoding="async" />`;
   }
   return `<div style="width:100%;height:100%;background:${gradientFor(song?.id)};display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,0.78);">${ICONS.music(iconSize)}</div>`;
 }
 
 function getSongById(id) {
-  return state.songs.find((s) => s.id === id) || null;
+  return songMap.get(id) || state.songs.find((s) => s.id === id) || null;
 }
 
 function getPlaylistSongs(plId) {
   const pl = state.playlists.find((p) => p.id === plId);
   if (!pl || !Array.isArray(pl.songIds)) return [];
-  const map = new Map(state.songs.map((s) => [s.id, s]));
-  return pl.songIds.map((id) => map.get(id)).filter(Boolean);
+  return pl.songIds.map((id) => songMap.get(id)).filter(Boolean);
 }
 
 function sortSongsList(list) {
@@ -608,6 +622,7 @@ function openNowPlaying(tab = null) {
   sheet.classList.add("open");
   renderNowPlaying();
   updateSeekbarUI();
+  if (!audioEl.paused) startAnimationLoop();
 }
 
 function closeNowPlaying() {
@@ -617,6 +632,7 @@ function closeNowPlaying() {
   sheet.style.transform = "";
   sheet.style.opacity = "";
   sheet.classList.remove("open");
+  if (!audioEl.paused) startAnimationLoop();
 }
 
 function setNpTab(tab) {
@@ -628,6 +644,7 @@ function setNpTab(tab) {
   if (tab === "lyrics") {
     const song = getSongById(state.playingId || state.selectedId);
     if (song) renderLyricsView(song, false);
+    if (!audioEl.paused) startAnimationLoop();
   }
   if (tab === "fx") renderUpNextList();
 }
@@ -740,7 +757,7 @@ async function refreshSongsAndPlaylistsOnly() {
       fetch("/api/songs"),
       fetch("/api/playlists").catch(() => null),
     ]);
-    if (songsRes.ok) state.songs = await songsRes.json();
+    if (songsRes.ok) { state.songs = await songsRes.json(); rebuildSongIndex(); }
     if (plRes && plRes.ok) state.playlists = await plRes.json();
     $("offlineCountLabel").textContent = String(state.songs.length);
     renderAllSongLists();
@@ -765,7 +782,7 @@ function songRowHtml(song, opts = {}) {
       <div class="row-cover">${renderCoverHtml(song, 22)}</div>
       <div class="row-info">
         <div class="row-title">
-          ${isPlaying ? `<span style="color:var(--accent);display:inline-flex;flex-shrink:0;">${ICONS.play(12)}</span>` : ""}
+          <span class="row-playing-dot" style="color:var(--accent);display:${isPlaying ? "inline-flex" : "none"};flex-shrink:0;">${ICONS.play(12)}</span>
           <span class="ellipsis">${escapeHtml(song.title || "Bez názvu")}</span>
         </div>
         <div class="row-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")}${song.album ? ` • ${escapeHtml(song.album)}` : ""}</div>
@@ -830,7 +847,7 @@ function renderPlaylists() {
       return `
         <div class="playlist-card" data-open-pl="${escapeHtml(pl.id)}">
           <div class="playlist-thumb" style="background:${gradientFor(pl.id)};color:rgba(255,255,255,0.85);">
-            ${firstCover && !state.settings.lightweightMode ? `<img src="${escapeHtml(firstCover.coverFile)}" alt="" />` : ICONS.music(22)}
+            ${firstCover && !state.settings.lightweightMode ? `<img src="${escapeHtml(firstCover.coverFile)}" alt="" loading="lazy" decoding="async" />` : ICONS.music(22)}
           </div>
           <div class="playlist-meta">
             <div class="playlist-name ellipsis">${escapeHtml(pl.name)}</div>
@@ -889,6 +906,34 @@ function renderAllSongLists() {
   renderLibrary();
   renderPlaylists();
   if (state.searchOpen) renderSearch();
+}
+
+// Fast O(visible) in-place update on play/pause/skip without destroying DOM or reloading cover images
+function syncSongListPlayingStates() {
+  const curId = state.playingId;
+  const isPlaying = Boolean(curId && !audioEl.paused);
+  ["librarySongs", "playlistSongsList", "searchResults"].forEach((cid) => {
+    const box = $(cid);
+    if (!box) return;
+    box.querySelectorAll(".song-card.playing, .song-row.playing").forEach((el) => {
+      if (el.dataset.songId !== curId) {
+        el.classList.remove("playing");
+        const fab = el.querySelector(".card-play-fab");
+        if (fab) fab.innerHTML = ICONS.play(16);
+        const dot = el.querySelector(".row-playing-dot");
+        if (dot) dot.style.display = "none";
+      }
+    });
+    if (!curId) return;
+    const activeEl = box.querySelector(`[data-song-id="${CSS.escape(curId)}"]`);
+    if (activeEl) {
+      activeEl.classList.add("playing");
+      const fab = activeEl.querySelector(".card-play-fab");
+      if (fab) fab.innerHTML = isPlaying ? ICONS.pause(16) : ICONS.play(16);
+      const dot = activeEl.querySelector(".row-playing-dot");
+      if (dot) dot.style.display = isPlaying ? "inline-flex" : "none";
+    }
+  });
 }
 
 // ===================== LYRICS PARSING =====================
@@ -1181,8 +1226,32 @@ function renderLyricsView(song, forceRebuild = false) {
       }
       return `<div class="lyric-line" data-lyric-idx="${i}"><span>${escapeHtml(line.text)}</span>${timeTag}</div>`;
     }).join("");
+    cachedDetailLyricNodes = Array.from(lyricsEl.querySelectorAll(".lyric-line"));
   }
   updateActiveLyric(false);
+}
+
+let cachedAutoTimesKey = "";
+let cachedAutoTimes = null;
+let cachedDetailLyricNodes = [];
+let cachedFsLyricNodes = [];
+
+function getCachedAutoTimes(lines, duration) {
+  if (!isFinite(duration) || duration <= 0) return null;
+  const key = `${state.renderedLyricsKey}::${Math.round(duration)}`;
+  if (key !== cachedAutoTimesKey) {
+    cachedAutoTimesKey = key;
+    cachedAutoTimes = computeAutoTimes(lines, duration);
+  }
+  return cachedAutoTimes;
+}
+
+function scrollChildIntoCenter(box, el, smooth) {
+  if (!box || !el) return;
+  const br = box.getBoundingClientRect();
+  const er = el.getBoundingClientRect();
+  const top = Math.max(0, box.scrollTop + (er.top - br.top) - (box.clientHeight - er.height) / 2);
+  box.scrollTo({ top, behavior: smooth ? "smooth" : "auto" });
 }
 
 function updateActiveLyric(shouldScroll = true) {
@@ -1198,7 +1267,7 @@ function updateActiveLyric(shouldScroll = true) {
       if (!lines[i].isEmpty && lines[i].time !== null && lines[i].time <= t + 0.08) activeIdx = i;
     }
   } else {
-    const autoTimes = computeAutoTimes(lines, audioEl.duration);
+    const autoTimes = getCachedAutoTimes(lines, audioEl.duration);
     if (autoTimes) {
       for (let i = 0; i < lines.length; i++) {
         if (!lines[i].isEmpty && autoTimes[i] <= t) activeIdx = i;
@@ -1210,15 +1279,19 @@ function updateActiveLyric(shouldScroll = true) {
   state.activeLyricIdx = activeIdx;
 
   const lyricsEl = $("detailLyrics");
-  lyricsEl.querySelectorAll(".lyric-line").forEach((node) => {
+  const nodes = cachedDetailLyricNodes.length ? cachedDetailLyricNodes : lyricsEl.querySelectorAll(".lyric-line");
+  let activeNode = null;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
     const idx = Number(node.dataset.lyricIdx);
-    node.classList.toggle("active", idx === activeIdx);
+    const isAct = idx === activeIdx;
+    node.classList.toggle("active", isAct);
     node.classList.toggle("past", activeIdx >= 0 && idx < activeIdx);
-  });
+    if (isAct) activeNode = node;
+  }
 
-  if (shouldScroll && state.settings.autoScrollLyrics && activeIdx >= 0 && state.npOpen && state.npTab === "lyrics") {
-    const activeNode = lyricsEl.querySelector(`[data-lyric-idx="${activeIdx}"]`);
-    if (activeNode) activeNode.scrollIntoView({ behavior: state.settings.lightweightMode ? "auto" : "smooth", block: "center" });
+  if (shouldScroll && activeNode && state.settings.autoScrollLyrics && activeIdx >= 0 && state.npOpen && state.npTab === "lyrics") {
+    scrollChildIntoCenter(lyricsEl, activeNode, !state.settings.lightweightMode);
   }
   if (state.fsLyricsOpen) syncFsActiveLyric(activeIdx, shouldScroll);
 }
@@ -1279,6 +1352,7 @@ async function saveSyncMode() {
     updated._ts = Date.now();
     const idx = state.songs.findIndex((s) => s.id === updated.id);
     if (idx >= 0) state.songs[idx] = updated;
+    rebuildSongIndex();
     state.syncMode = false;
     state.renderedLyricsKey = "";
     renderAllSongLists();
@@ -1332,6 +1406,7 @@ function renderFsLyrics(force = false) {
       }).join("");
     }
     if (songChanged) $("fsLyricsScroll").scrollTop = 0;
+    cachedFsLyricNodes = Array.from($("fsLyricsContent").querySelectorAll(".fs-lyric-line[data-fs-idx]"));
   }
   syncFsActiveLyric(state.activeLyricIdx, false);
   const playing = !audioEl.paused;
@@ -1343,15 +1418,16 @@ function renderFsLyrics(force = false) {
 
 function syncFsActiveLyric(activeIdx, shouldScroll = true) {
   if (!state.fsLyricsOpen) return;
-  const nodes = $("fsLyricsContent").querySelectorAll(".fs-lyric-line[data-fs-idx]");
+  const nodes = cachedFsLyricNodes.length ? cachedFsLyricNodes : $("fsLyricsContent").querySelectorAll(".fs-lyric-line[data-fs-idx]");
   let activeNode = null;
-  nodes.forEach((n) => {
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
     const isAct = Number(n.dataset.fsIdx) === activeIdx;
     n.classList.toggle("active", isAct);
     if (isAct) activeNode = n;
-  });
+  }
   if (shouldScroll && activeNode && state.settings.autoScrollLyrics) {
-    activeNode.scrollIntoView({ behavior: state.settings.lightweightMode ? "auto" : "smooth", block: "center" });
+    scrollChildIntoCenter($("fsLyricsScroll"), activeNode, !state.settings.lightweightMode);
   }
 }
 
@@ -1361,6 +1437,7 @@ function openFsLyrics() {
   $("fsLyricsOverlay").classList.add("open");
   setAndroidKeepScreenOn(true);
   renderFsLyrics(true);
+  if (!audioEl.paused) startAnimationLoop();
 }
 
 function closeFsLyrics() {
@@ -1369,10 +1446,49 @@ function closeFsLyrics() {
   setAndroidKeepScreenOn(false);
 }
 
-// ===================== PLAYBACK, SHUFFLE, QUEUE, A-B LOOP =====================
+// ===================== PLAYBACK, SHUFFLE (80% NO-REPEAT + FULL HISTORY), QUEUE, A-B LOOP =====================
 function getPlayableQueue() {
   const base = state.playQueuePlaylistId ? getPlaylistSongs(state.playQueuePlaylistId) : sortSongsList(state.songs);
   return base.filter((s) => s.audioFile);
+}
+
+function recordShuffleHistory(id) {
+  if (!id) return;
+  if (state.shuffleCursor >= 0 && state.shuffleHistory[state.shuffleCursor] === id) return;
+  if (state.shuffleCursor >= 0 && state.shuffleCursor < state.shuffleHistory.length - 1) {
+    state.shuffleHistory = state.shuffleHistory.slice(0, state.shuffleCursor + 1);
+  }
+  state.shuffleHistory.push(id);
+  const maxHist = Math.max(500, state.songs.length * 2);
+  if (state.shuffleHistory.length > maxHist) {
+    state.shuffleHistory.splice(0, state.shuffleHistory.length - maxHist);
+  }
+  state.shuffleCursor = state.shuffleHistory.length - 1;
+}
+
+function ensureCurrentInShuffleHistory() {
+  if (state.playingId && (state.shuffleCursor < 0 || state.shuffleHistory[state.shuffleCursor] !== state.playingId)) {
+    recordShuffleHistory(state.playingId);
+  }
+}
+
+function pickNextShuffleSong(playable) {
+  const n = playable.length;
+  if (n <= 1) return playable[0] || null;
+  // Block repeating the most recent 80% of playable songs (e.g. 8 out of 10 songs cannot repeat in a row)
+  const noRepeatWindow = Math.min(n - 1, Math.max(1, Math.floor(n * 0.8)));
+  const playableIds = new Set(playable.map((s) => s.id));
+  const recent = new Set();
+  if (state.playingId && playableIds.has(state.playingId)) recent.add(state.playingId);
+  const startIdx = state.shuffleCursor >= 0 ? Math.min(state.shuffleCursor, state.shuffleHistory.length - 1) : state.shuffleHistory.length - 1;
+  for (let i = startIdx; i >= 0 && recent.size < noRepeatWindow; i--) {
+    const sid = state.shuffleHistory[i];
+    if (playableIds.has(sid)) recent.add(sid);
+  }
+  let candidates = playable.filter((s) => !recent.has(s.id));
+  if (!candidates.length) candidates = playable.filter((s) => s.id !== state.playingId);
+  if (!candidates.length) candidates = playable;
+  return candidates[Math.floor(Math.random() * candidates.length)];
 }
 
 function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
@@ -1392,11 +1508,7 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
   state.playingId = id;
   state.loopA = null;
   state.loopB = null;
-  if (recordHistory) {
-    state.shuffleHistory = state.shuffleHistory.filter((x) => x !== id);
-    state.shuffleHistory.push(id);
-    if (state.shuffleHistory.length > 60) state.shuffleHistory.shift();
-  }
+  if (recordHistory) recordShuffleHistory(id);
 
   ensureAudioGraph();
   audioEl.src = song.audioFile;
@@ -1404,7 +1516,7 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
   setSeekProgress(0);
   audioEl.play().catch(() => {});
   applyDynamicColor(song);
-  renderAllSongLists();
+  syncSongListPlayingStates();
   renderPlayer();
   renderNowPlaying();
   if (state.fsLyricsOpen) renderFsLyrics(true);
@@ -1421,23 +1533,54 @@ function playAdjacent(step, isAutoEnd = false) {
   if (step > 0 && state.upNextQueue.length > 0) {
     const nextId = state.upNextQueue.shift();
     renderQueuePill();
-    renderUpNextList();
+    if (state.npTab === "fx") renderUpNextList();
     if (getSongById(nextId)?.audioFile) { togglePlaySong(nextId); return; }
   }
 
   const playable = getPlayableQueue();
   if (!playable.length) return;
 
-  if (state.shuffle && step > 0) {
-    const cooldown = Math.min(25, Math.max(0, playable.length - 1));
-    const recent = new Set(state.shuffleHistory.slice(-cooldown));
-    if (state.playingId) recent.add(state.playingId);
-    let candidates = playable.filter((s) => !recent.has(s.id));
-    if (!candidates.length) candidates = playable.filter((s) => s.id !== state.playingId);
-    if (!candidates.length) candidates = playable;
-    const pick = candidates[Math.floor(Math.random() * candidates.length)];
-    togglePlaySong(pick.id);
-    return;
+  if (state.shuffle) {
+    ensureCurrentInShuffleHistory();
+    if (step < 0) {
+      // Navigate backward through remembered shuffle history
+      for (let i = state.shuffleCursor - 1; i >= 0; i--) {
+        const prevId = state.shuffleHistory[i];
+        if (prevId && prevId !== state.playingId && getSongById(prevId)?.audioFile) {
+          state.shuffleCursor = i;
+          togglePlaySong(prevId, undefined, false);
+          return;
+        }
+      }
+      // At very start of history: restart current song if past 2s, else pick another and prepend so Next returns here
+      if (state.playingId && isFinite(audioEl.currentTime) && audioEl.currentTime > 2) {
+        audioEl.currentTime = 0;
+        updateSeekbarUI();
+        return;
+      }
+      const pick = pickNextShuffleSong(playable);
+      if (pick) {
+        state.shuffleHistory.unshift(pick.id);
+        state.shuffleCursor = 0;
+        togglePlaySong(pick.id, undefined, false);
+      }
+      return;
+    }
+
+    if (step > 0) {
+      // If user previously stepped back in shuffle history, step forward to the exact remembered song first
+      for (let i = state.shuffleCursor + 1; i < state.shuffleHistory.length; i++) {
+        const nextId = state.shuffleHistory[i];
+        if (nextId && nextId !== state.playingId && getSongById(nextId)?.audioFile) {
+          state.shuffleCursor = i;
+          togglePlaySong(nextId, undefined, false);
+          return;
+        }
+      }
+      const pick = pickNextShuffleSong(playable);
+      if (pick) togglePlaySong(pick.id, undefined, true);
+      return;
+    }
   }
 
   const curIdx = playable.findIndex((s) => s.id === state.playingId);
@@ -1509,6 +1652,7 @@ function handleAbLoopClick() {
     if (t <= state.loopA + 0.4) { showToast("Bod B musí být až za bodem A.", true); return; }
     state.loopB = t;
     audioEl.currentTime = state.loopA;
+    startAnimationLoop();
     showToast("Smyčka A–B aktivní");
   } else {
     state.loopA = null;
@@ -1602,15 +1746,17 @@ function renderNowPlaying() {
   $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
 
   const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${state.settings.lightweightMode ? 1 : 0}`;
-  if ($("npCoverBox").dataset.coverKey !== coverKey) {
-    $("npCoverBox").dataset.coverKey = coverKey;
-    $("npCoverBox").innerHTML = renderCoverHtml(song, 54);
-    $("npCoverBox").classList.remove("cover-pop");
-    void $("npCoverBox").offsetWidth;
-    $("npCoverBox").classList.add("cover-pop");
+  const covBox = $("npCoverBox");
+  if (covBox.dataset.coverKey !== coverKey) {
+    covBox.dataset.coverKey = coverKey;
+    covBox.innerHTML = renderCoverHtml(song, 54);
+    if (!state.settings.lightweightMode) {
+      covBox.classList.remove("cover-pop");
+      requestAnimationFrame(() => covBox.classList.add("cover-pop"));
+    }
   }
-  renderLyricsView(song, false);
-  renderUpNextList();
+  if (state.npOpen && state.npTab === "lyrics") renderLyricsView(song, false);
+  if (state.npOpen && state.npTab === "fx") renderUpNextList();
 }
 
 // ===================== WEB AUDIO: PITCH, REVERB (ALWAYS ACTIVE EVEN IN LIGHTWEIGHT), VISUALIZER =====================
@@ -1718,11 +1864,17 @@ function syncVolumeUI(shownVol) {
   $("fsVolIconOff").style.display = muted ? "block" : "none";
 }
 
-// Visualizer & animation loop (stops automatically in background or Lightweight mode)
+// Visualizer & animation loop (stops automatically in background, Lightweight mode, or when no viz/lyrics visible)
 let rafId = null;
+let lastVizDrawTs = 0;
+let cachedAccentRgb1 = "139, 92, 246";
+let cachedAccentRgb2 = "6, 182, 212";
+const vizGradCache = new Map();
+
 function releaseCanvas(id) {
   const c = $(id);
   if (c) { c.width = 0; c.height = 0; }
+  vizGradCache.delete(id);
 }
 
 function clearVisualizers() {
@@ -1737,44 +1889,64 @@ function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25) {
   if (!c || !freqData) return;
   const w = c.clientWidth, h = c.clientHeight;
   if (!w || !h) return;
-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; vizGradCache.delete(id); }
   const ctx = c.getContext("2d");
   ctx.clearRect(0, 0, w, h);
+  const gKey = `${h}|${rgb1}|${rgb2}|${alpha}`;
+  let gEntry = vizGradCache.get(id);
+  if (!gEntry || gEntry.key !== gKey) {
+    const grad = ctx.createLinearGradient(0, h, 0, h * 0.45);
+    grad.addColorStop(0, `rgba(${rgb1}, ${alpha})`);
+    grad.addColorStop(1, `rgba(${rgb2}, ${alpha * 0.2})`);
+    gEntry = { key: gKey, grad };
+    vizGradCache.set(id, gEntry);
+  }
+  ctx.fillStyle = gEntry.grad;
   const bars = 28;
   const bw = w / bars;
-  const grad = ctx.createLinearGradient(0, h, 0, h * 0.45);
-  grad.addColorStop(0, `rgba(${rgb1}, ${alpha})`);
-  grad.addColorStop(1, `rgba(${rgb2}, ${alpha * 0.2})`);
-  ctx.fillStyle = grad;
+  const maxBin = freqData.length * 0.72;
+  const barW = Math.max(2, bw - 4);
   for (let i = 0; i < bars; i++) {
-    const val = freqData[Math.min(freqData.length - 1, Math.floor((i / bars) * (freqData.length * 0.72)))] / 255;
+    const val = freqData[Math.min(freqData.length - 1, Math.floor((i / bars) * maxBin))] / 255;
     const bh = Math.max(2, val * h * 0.42);
-    ctx.fillRect(i * bw + 2, h - bh, Math.max(2, bw - 4), bh);
+    ctx.fillRect(i * bw + 2, h - bh, barW, bh);
   }
 }
 
+function needsAnimationLoop() {
+  if (state.settings.lightweightMode || state.isBackground || document.hidden || audioEl.paused) return false;
+  const mode = state.settings.visualizerMode || "background";
+  const lyricsVisible = state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics");
+  const hasAb = state.loopA !== null && state.loopB !== null;
+  if (lyricsVisible || hasAb) return true;
+  if (mode === "off") return false;
+  if (state.npOpen && (mode === "player" || mode === "both")) return true;
+  if (!state.npOpen && (mode === "background" || mode === "both")) return true;
+  return false;
+}
+
 function startAnimationLoop() {
-  if (state.settings.lightweightMode || state.isBackground || document.hidden || rafId) return;
-  const tick = () => {
-    if (audioEl.paused || state.settings.lightweightMode || state.isBackground || document.hidden) {
+  if (rafId || !needsAnimationLoop()) return;
+  const tick = (now) => {
+    if (!needsAnimationLoop()) {
       rafId = null;
       clearVisualizers();
       return;
     }
     enforceAbLoop();
-    updateActiveLyric(true);
+    if (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics")) {
+      updateActiveLyric(true);
+    }
     const mode = state.settings.visualizerMode || "background";
-    if (mode !== "off" && analyserNode && freqData) {
+    if (mode !== "off" && analyserNode && freqData && now - lastVizDrawTs >= 32) {
+      lastVizDrawTs = now;
       analyserNode.getByteFrequencyData(freqData);
-      const cs = getComputedStyle(document.documentElement);
-      const rgb1 = cs.getPropertyValue("--accent-rgb").trim() || "139, 92, 246";
-      const rgb2 = cs.getPropertyValue("--accent2-rgb").trim() || "236, 72, 153";
       if (state.fsLyricsOpen) {
-        drawBarsToCanvas("fsVisualizerCanvas", rgb1, rgb2, 0.34);
+        drawBarsToCanvas("fsVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.34);
       } else if (state.npOpen && (mode === "player" || mode === "both")) {
-        drawBarsToCanvas("npVisualizerCanvas", rgb1, rgb2, 0.3);
+        drawBarsToCanvas("npVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.3);
       } else if (!state.npOpen && (mode === "background" || mode === "both")) {
-        drawBarsToCanvas("bgVisualizerCanvas", rgb1, rgb2, 0.24);
+        drawBarsToCanvas("bgVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.24);
       }
     }
     rafId = requestAnimationFrame(tick);
@@ -1861,12 +2033,14 @@ function setAccentColors(c1, c2) {
   root.setProperty("--accent-text", `rgb(${tr}, ${tg}, ${tb})`);
   root.setProperty("--accent-text-light", `rgb(${lr}, ${lg}, ${lb})`);
   root.setProperty("--accent-rgb", `${ar}, ${ag}, ${ab}`);
+  cachedAccentRgb1 = `${ar}, ${ag}, ${ab}`;
 
   root.setProperty("--accent-2", `rgb(${a2r}, ${a2g}, ${a2b})`);
   root.setProperty("--accent2", `rgb(${a2r}, ${a2g}, ${a2b})`);
   root.setProperty("--accent2-soft", `rgba(${a2r}, ${a2g}, ${a2b}, 0.18)`);
   root.setProperty("--accent2-text", `rgb(${t2r}, ${t2g}, ${t2b})`);
   root.setProperty("--accent2-rgb", `${a2r}, ${a2g}, ${a2b}`);
+  cachedAccentRgb2 = `${a2r}, ${a2g}, ${a2b}`;
 
   const bgSat = s1 < 0.12 ? 0.06 : Math.min(0.32, Math.max(0.20, s1 * 0.42));
   const [b0r, b0g, b0b] = hslToRgb(h1, bgSat, 0.055);
@@ -1903,19 +2077,41 @@ function resetDefaultAccent() {
   root.setProperty("--accent-text", "#c4b5fd");
   root.setProperty("--accent-text-light", "#ddd6fe");
   root.setProperty("--accent-rgb", "139, 92, 246");
+  cachedAccentRgb1 = "139, 92, 246";
 
   root.setProperty("--accent-2", "#06b6d4");
   root.setProperty("--accent2", "#06b6d4");
   root.setProperty("--accent2-soft", "rgba(6, 182, 212, 0.16)");
   root.setProperty("--accent2-text", "#67e8f9");
   root.setProperty("--accent2-rgb", "6, 182, 212");
+  cachedAccentRgb2 = "6, 182, 212";
+  lastAppliedColorKey = "default";
   syncSystemBarColor(11, 13, 18);
+}
+
+const dynamicColorCache = new Map();
+let lastAppliedColorKey = "";
+
+function cacheDynamicColor(key, c1, c2) {
+  if (dynamicColorCache.size > 160) {
+    const firstKey = dynamicColorCache.keys().next().value;
+    if (firstKey !== undefined) dynamicColorCache.delete(firstKey);
+  }
+  dynamicColorCache.set(key, [c1, c2]);
 }
 
 function applyDynamicColor(song) {
   const mode = state.settings.themeMode || (state.settings.dynamicColor === false ? "dark" : "color-dynamic-dark");
   if (state.settings.lightweightMode || mode !== "color-dynamic-dark" || !song || !song.coverFile) {
-    resetDefaultAccent();
+    if (lastAppliedColorKey !== "default") resetDefaultAccent();
+    return;
+  }
+  const srcKey = `${song.coverFile}?v=${encodeURIComponent(song._ts || "")}`;
+  if (lastAppliedColorKey === srcKey) return;
+  const cached = dynamicColorCache.get(srcKey);
+  if (cached) {
+    lastAppliedColorKey = srcKey;
+    setAccentColors(cached[0], cached[1]);
     return;
   }
   const img = new Image();
@@ -1924,7 +2120,7 @@ function applyDynamicColor(song) {
     try {
       const c = document.createElement("canvas");
       c.width = 32; c.height = 32;
-      const ctx = c.getContext("2d");
+      const ctx = c.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(img, 0, 0, 32, 32);
       const data = ctx.getImageData(0, 0, 32, 32).data;
 
@@ -1954,6 +2150,8 @@ function applyDynamicColor(song) {
       if (!ranked.length) {
         if (neutral.count > 0) {
           const avg = [neutral.r / neutral.count, neutral.g / neutral.count, neutral.b / neutral.count];
+          cacheDynamicColor(srcKey, avg, avg);
+          lastAppliedColorKey = srcKey;
           setAccentColors(avg, avg);
         } else resetDefaultAccent();
         return;
@@ -1980,11 +2178,13 @@ function applyDynamicColor(song) {
           ? [neutral.r / neutral.count, neutral.g / neutral.count, neutral.b / neutral.count]
           : primary;
       }
+      cacheDynamicColor(srcKey, primary, secondary);
+      lastAppliedColorKey = srcKey;
       setAccentColors(primary, secondary);
     } catch { resetDefaultAccent(); }
   };
   img.onerror = resetDefaultAccent;
-  img.src = `${song.coverFile}?v=${encodeURIComponent(song._ts || "")}`;
+  img.src = srcKey;
 }
 
 // ===================== WEB MEDIA SESSION (BROWSER FALLBACK) =====================
@@ -2251,6 +2451,7 @@ async function saveSong(e) {
     const idx = state.songs.findIndex((s) => s.id === saved.id);
     if (idx >= 0) state.songs[idx] = saved;
     else state.songs.unshift(saved);
+    rebuildSongIndex();
 
     state.stagingToken = null;
     closeSongModal();
@@ -2270,7 +2471,16 @@ async function deleteSongById(id) {
     const res = await fetch(`/api/songs/${id}`, { method: "DELETE" });
     if (!res.ok) throw new Error();
     state.songs = state.songs.filter((s) => s.id !== id);
+    rebuildSongIndex();
     state.playlists.forEach((p) => { if (Array.isArray(p.songIds)) p.songIds = p.songIds.filter((x) => x !== id); });
+    if (state.shuffleHistory.length) {
+      let removedBeforeOrAt = 0;
+      state.shuffleHistory = state.shuffleHistory.filter((x, i) => {
+        if (x === id) { if (i <= state.shuffleCursor) removedBeforeOrAt++; return false; }
+        return true;
+      });
+      state.shuffleCursor = Math.min(state.shuffleHistory.length - 1, state.shuffleCursor - removedBeforeOrAt);
+    }
     if (state.playingId === id) {
       audioEl.pause();
       audioEl.removeAttribute("src");
@@ -2322,6 +2532,7 @@ async function findLyricsForSong(songId) {
     updated._ts = Date.now();
     const idx = state.songs.findIndex((s) => s.id === updated.id);
     if (idx >= 0) state.songs[idx] = updated;
+    rebuildSongIndex();
     state.renderedLyricsKey = "";
     renderAllSongLists();
     renderLyricsView(updated, true);
@@ -2621,6 +2832,7 @@ async function loadAppData() {
     }
   }
 
+  rebuildSongIndex();
   applyInitialSettings();
   renderAllSongLists();
   loadNetworkInfo();
@@ -2631,6 +2843,7 @@ async function loadAppData() {
     if (last && last.audioFile) {
       state.playingId = last.id;
       state.selectedId = last.id;
+      recordShuffleHistory(last.id);
       audioEl.src = last.audioFile;
       audioEl.addEventListener("loadedmetadata", () => {
         const t = Number(state.settings.lastSongTime || 0);
@@ -2843,6 +3056,7 @@ on("setVisualizerModeTrigger", "click", () => {
     state.settings.visualizerMode = val;
     $("setVisualizerModeLabel").textContent = optionLabel("visualizerMode", val);
     clearVisualizers();
+    if (!audioEl.paused) startAnimationLoop();
     saveSettings(true);
   });
 });
@@ -2944,8 +3158,14 @@ on("playlistsList", "click", (e) => {
   if (card) openPlaylistDetail(card.dataset.openPl);
 });
 
-// Search drawer
-on("searchInput", "input", (e) => { state.search = e.target.value; renderSearch(); });
+// Search drawer (debounced for smooth typing on large libraries)
+let searchDebounceTimer = null;
+on("searchInput", "input", (e) => {
+  state.search = e.target.value;
+  $("clearSearchBtn").style.display = state.search.trim() ? "inline-flex" : "none";
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(renderSearch, 100);
+});
 on("clearSearchBtn", "click", () => { state.search = ""; $("searchInput").value = ""; renderSearch(); $("searchInput").focus(); });
 on("searchFilterChips", "click", (e) => {
   const chip = e.target.closest("[data-filter]");
@@ -2979,9 +3199,10 @@ on("exitFsLyricsBtn", "click", closeFsLyrics);
 ["nextBtn", "fsNextBtn"].forEach((id) => on(id, "click", () => playAdjacent(1)));
 on("shuffleBtn", "click", () => {
   state.shuffle = !state.shuffle;
+  if (state.shuffle) ensureCurrentInShuffleHistory();
   if (state.settings.rememberPlaybackModes) { state.settings.lastShuffle = state.shuffle; saveSettings(true); }
   renderPlayer();
-  showToast(state.shuffle ? "Shuffle zapnut (min. 25 bez opakování)" : "Shuffle vypnut");
+  showToast(state.shuffle ? "Shuffle zapnut (80 % skladeb bez opakování)" : "Shuffle vypnut");
 });
 on("repeatBtn", "click", () => {
   const order = ["off", "all", "one"];
@@ -3194,7 +3415,7 @@ on("installUpdateBtn", "click", triggerApkInstall);
 audioEl.addEventListener("play", () => {
   ensureAudioGraph();
   applyPitchRate();
-  renderAllSongLists();
+  syncSongListPlayingStates();
   renderPlayer();
   updateMediaSession();
   notifyAndroidPlayback(true);
@@ -3202,7 +3423,7 @@ audioEl.addEventListener("play", () => {
 });
 audioEl.addEventListener("pause", () => {
   persistPlaybackPosition(true);
-  renderAllSongLists();
+  syncSongListPlayingStates();
   renderPlayer();
   updateMediaSession();
   notifyAndroidPlayback(false);
