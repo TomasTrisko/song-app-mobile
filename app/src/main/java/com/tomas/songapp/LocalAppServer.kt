@@ -77,15 +77,7 @@ class LocalAppServer(private val appContext: Context) {
         running = true
         val pool = Executors.newCachedThreadPool()
         executor = pool
-        pool.execute {
-            try {
-                // Delay background yt-dlp update so cold launch & audio playback get 100% CPU/network priority
-                Thread.sleep(8000)
-                if (!running) return@execute
-                ensureYoutubeDlInit()
-                updateYoutubeDlOnce()
-            } catch (_: Exception) {}
-        }
+        // yt-dlp initializes lazily only when importing a URL/playlist (saves startup CPU, RAM & battery)
         pool.execute {
             while (running) {
                 try {
