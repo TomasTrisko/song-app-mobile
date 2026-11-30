@@ -1059,3 +1059,15 @@ body.lightweight .card-cover, body.lightweight .row-cover, body.lightweight .min
 body.lightweight .np-cover-stage, body.lightweight .duplicate-cover { display: none !important; }
 body.lightweight .fs-lyric-line.active { transform: none !important; }
 body.lightweight #rowThemeMode, body.lightweight #rowVisualizerMode { opacity: 0.45; pointer-events: none; }
+
+/* Background Audio-Only Mode: collapse entire visual DOM when screen is off / app is in background -> zero GPU compositing & blur drain */
+body.app-background .app-shell,
+body.app-background .np-sheet,
+body.app-background .fs-lyrics-overlay,
+body.app-background .slide-page,
+body.app-background .sheet-overlay,
+body.app-background #bgVisualizerCanvas,
+body.app-background .toast,
+body.app-background .launch-splash {
+  display: none !important;
+}
