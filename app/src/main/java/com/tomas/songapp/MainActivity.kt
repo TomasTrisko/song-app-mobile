@@ -12,6 +12,8 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
@@ -39,26 +41,52 @@ class MainActivity : AppCompatActivity() {
         private var sharedServer: LocalAppServer? = null
     }
 
-    private class BackgroundWebView(context: Context) : WebView(context) {
+    private class BackgroundWebView(
+        context: Context,
+        private val keepAliveInBg: () -> Boolean
+    ) : WebView(context) {
+        private var realVisibility = View.VISIBLE
+
         override fun onWindowVisibilityChanged(visibility: Int) {
-            // Keep WebView audio, Web Audio FX (Reverb/Pitch), and song-end auto-advance alive in background
-            super.onWindowVisibilityChanged(View.VISIBLE)
+            realVisibility = visibility
+            if (visibility != View.VISIBLE && keepAliveInBg()) {
+                // Keep WebView audio, Reverb/Pitch, and auto-next alive ONLY while actively playing
+                super.onWindowVisibilityChanged(View.VISIBLE)
+            } else {
+                super.onWindowVisibilityChanged(visibility)
+            }
+        }
+
+        fun syncVisibilityForPlayback() {
+            if (realVisibility != View.VISIBLE) {
+                super.onWindowVisibilityChanged(if (keepAliveInBg()) View.VISIBLE else realVisibility)
+            }
         }
     }
 
-    private lateinit var webView: WebView
+    private lateinit var webView: BackgroundWebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingInstallAfterPermission = false
     private var insetTopDp = 0
     private var insetBottomDp = 0
     private var webReady = false
     private var isActivityVisible = false
+    @Volatile
+    private var isAudioPlaying = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingBgSleepRunnable: Runnable? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> notifyBackgroundState(true)
-                Intent.ACTION_SCREEN_ON -> if (!isFinishing && isActivityVisible) notifyBackgroundState(false)
+                Intent.ACTION_SCREEN_OFF -> {
+                    notifyBackgroundState(true)
+                    scheduleWebViewSleepIfIdle()
+                }
+                Intent.ACTION_SCREEN_ON -> if (!isFinishing && isActivityVisible) {
+                    wakeWebViewForPlayback()
+                    notifyBackgroundState(false)
+                }
             }
         }
     }
@@ -117,7 +145,7 @@ class MainActivity : AppCompatActivity() {
         }
         val port = server.port
 
-        webView = BackgroundWebView(this).apply {
+        webView = BackgroundWebView(this) { isAudioPlaying }.apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -190,6 +218,10 @@ class MainActivity : AppCompatActivity() {
 
         MusicForegroundService.onMediaAction = { act ->
             runOnUiThread {
+                if (act != "pause") {
+                    isAudioPlaying = true
+                    wakeWebViewForPlayback()
+                }
                 webView.evaluateJavascript(
                     "window.handleAndroidMediaAction && window.handleAndroidMediaAction('$act');",
                     null
@@ -198,6 +230,7 @@ class MainActivity : AppCompatActivity() {
         }
         MusicForegroundService.onMediaSeek = { posMs ->
             runOnUiThread {
+                wakeWebViewForPlayback()
                 webView.evaluateJavascript(
                     "window.handleAndroidMediaSeek && window.handleAndroidMediaSeek($posMs);",
                     null
@@ -235,9 +268,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun cancelBgSleep() {
+        pendingBgSleepRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingBgSleepRunnable = null
+    }
+
+    private fun wakeWebViewForPlayback() {
+        cancelBgSleep()
+        if (!::webView.isInitialized) return
+        webView.onResume()
+        webView.resumeTimers()
+        webView.syncVisibilityForPlayback()
+    }
+
+    private fun scheduleWebViewSleepIfIdle() {
+        cancelBgSleep()
+        if (isActivityVisible || isAudioPlaying || !::webView.isInitialized) return
+        val task = Runnable {
+            if (!isActivityVisible && !isAudioPlaying && ::webView.isInitialized) {
+                webView.syncVisibilityForPlayback()
+                webView.onPause()
+                webView.pauseTimers()
+            }
+        }
+        pendingBgSleepRunnable = task
+        mainHandler.postDelayed(task, 450L)
+    }
+
     override fun onStart() {
         super.onStart()
         isActivityVisible = true
+        wakeWebViewForPlayback()
         notifyBackgroundState(false)
     }
 
@@ -245,16 +306,20 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
         isActivityVisible = false
         notifyBackgroundState(true)
+        scheduleWebViewSleepIfIdle()
     }
 
     override fun onPause() {
         super.onPause()
-        if (::webView.isInitialized) webView.resumeTimers()
+        if (::webView.isInitialized && isAudioPlaying) {
+            webView.resumeTimers()
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (::webView.isInitialized) webView.resumeTimers()
+        isActivityVisible = true
+        wakeWebViewForPlayback()
         notifyBackgroundState(false)
         if (pendingInstallAfterPermission) {
             pendingInstallAfterPermission = false
@@ -265,6 +330,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        cancelBgSleep()
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }
@@ -355,6 +421,12 @@ class MainActivity : AppCompatActivity() {
             speed: Float
         ) {
             runOnUiThread {
+                isAudioPlaying = playing
+                if (playing) {
+                    wakeWebViewForPlayback()
+                } else {
+                    scheduleWebViewSleepIfIdle()
+                }
                 val intent = Intent(this@MainActivity, MusicForegroundService::class.java).apply {
                     action = MusicForegroundService.ACTION_UPDATE
                     putExtra(MusicForegroundService.EXTRA_TITLE, title)
@@ -385,6 +457,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun stopPlaybackNotification() {
             runOnUiThread {
+                isAudioPlaying = false
+                scheduleWebViewSleepIfIdle()
                 val intent = Intent(this@MainActivity, MusicForegroundService::class.java).apply {
                     action = MusicForegroundService.ACTION_STOP
                 }
