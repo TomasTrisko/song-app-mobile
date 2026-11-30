@@ -93,6 +93,7 @@ const PATCH_NOTES = [
     version: "v1.2.1",
     date: "Aktuální verze",
     items: [
+      "<strong>Hluboká optimalizace baterie na pozadí (Audio-Only režim):</strong> Při vypnuté obrazovce nebo na pozadí se skryje a uspí celé grafické UI/GPU (žádné blur vrstvy, žádné překreslování, žádné ukládání do disku každé 3 s ani Google Translate na pozadí). Web Audio běží v úsporném režimu <code>latencyHint: playback</code>, <code>ConvolverNode</code> se zapojuje jen při Reverbu &gt; 0 %, <code>AnalyserNode</code> se na pozadí odpojuje, při pauze se WebView i AudioContext úplně uspí a <code>yt-dlp</code> se načítá až při importu.",
       "<strong>Vylepšený Shuffle (80 % bez opakování + historie zpět/vpřed):</strong> V režimu Shuffle se nesmí opakovat posledních 80 % přehratelných skladeb v řadě (např. z 10 skladeb min. 8 různých za sebou). Tlačítko Zpět i Další si nyní pamatuje přesnou historii přehraných skladeb.",
       "<strong>Optimalizace výkonu a baterie:</strong> Okamžité přepínání skladeb bez přerenderování celého seznamu, O(1) vyhledávání skladeb, mezipaměť dynamických barev z obalů, omezení GPU překreslování vizualizéru (30 FPS) a zastavení animační smyčky když není potřeba.",
       "<strong>Rychlejší lokální server &amp; plynulý scroll:</strong> HTTP cache pro cover obrázky, <code>TCP_NODELAY</code> na lokálním serveru, odložená aktualizace yt-dlp po startu a CSS <code>content-visibility: auto</code> pro plynulé 120Hz scrollování.",
@@ -336,19 +337,36 @@ function notifyAndroidPlayback(playing) {
   } catch {}
 }
 
+let uiDirtyFromBackground = false;
 window.handleAndroidBackgroundState = function (isBg) {
   const bg = Boolean(isBg);
+  if (state.isBackground === bg) return;
   state.isBackground = bg;
   document.body.classList.toggle("auto-lightweight", bg);
+  document.body.classList.toggle("app-background", bg);
   if (bg) {
     persistPlaybackPosition(true);
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     clearVisualizers();
     ["bgVisualizerCanvas", "npVisualizerCanvas", "fsVisualizerCanvas"].forEach(releaseCanvas);
+    updateAudioGraphRouting();
+    if (audioEl.paused) suspendAudioGraphSoon(true);
   } else {
+    updateAudioGraphRouting();
+    if (uiDirtyFromBackground) {
+      uiDirtyFromBackground = false;
+      const curSong = getSongById(state.playingId || state.selectedId);
+      if (curSong) applyDynamicColor(curSong);
+      syncSongListPlayingStates();
+      renderPlayer();
+      if (state.npOpen) renderNowPlaying();
+      if (state.fsLyricsOpen) renderFsLyrics(true);
+      applyPitchRate();
+    }
     updateSeekbarUI();
     updateActiveLyric(false);
     if (!audioEl.paused && !state.settings.lightweightMode) {
+      if (needsAudioGraphNow()) ensureAudioGraph();
       startAnimationLoop();
     }
   }
@@ -377,9 +395,10 @@ window.handleAndroidMediaSeek = function (posMs) {
   if (!state.playingId || !isFinite(audioEl.duration) || audioEl.duration <= 0) return;
   const sec = Math.max(0, Math.min(audioEl.duration, Number(posMs) / 1000));
   audioEl.currentTime = sec;
+  notifyAndroidPlayback(!audioEl.paused);
+  if (state.isBackground) return;
   updateSeekbarUI();
   updateActiveLyric(true);
-  notifyAndroidPlayback(!audioEl.paused);
 };
 
 window.handleAndroidBack = function () {
@@ -1513,15 +1532,23 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
   ensureAudioGraph();
   audioEl.src = song.audioFile;
   applyPitchRate();
-  setSeekProgress(0);
   audioEl.play().catch(() => {});
-  applyDynamicColor(song);
-  syncSongListPlayingStates();
-  renderPlayer();
-  renderNowPlaying();
-  if (state.fsLyricsOpen) renderFsLyrics(true);
+  if (state.isBackground) {
+    uiDirtyFromBackground = true;
+    if (state.settings.rememberPlaybackState) {
+      state.settings.lastSongId = id;
+      state.settings.lastSongTime = 0;
+    }
+  } else {
+    setSeekProgress(0);
+    applyDynamicColor(song);
+    syncSongListPlayingStates();
+    renderPlayer();
+    renderNowPlaying();
+    if (state.fsLyricsOpen) renderFsLyrics(true);
+    scheduleAutoTranslate(song);
+  }
   updateMediaSession(song);
-  scheduleAutoTranslate(song);
 }
 
 function playAdjacent(step, isAutoEnd = false) {
@@ -1759,10 +1786,11 @@ function renderNowPlaying() {
   if (state.npOpen && state.npTab === "fx") renderUpNextList();
 }
 
-// ===================== WEB AUDIO: PITCH, REVERB (ALWAYS ACTIVE EVEN IN LIGHTWEIGHT), VISUALIZER =====================
+// ===================== WEB AUDIO: POWER-EFFICIENT LAZY GRAPH (REVERB ON-DEMAND, ZERO BG FFT) =====================
 let audioCtx = null, sourceNode = null, dryGain = null, wetGain = null, convolverNode = null, analyserNode = null, freqData = null;
+let graphHasConvolver = false, graphHasAnalyser = false, suspendCtxTimer = null;
 
-function buildReverbImpulse(ctx, seconds = 2.4, decay = 2.6) {
+function buildReverbImpulse(ctx, seconds = 2.0, decay = 2.5) {
   const len = Math.floor(ctx.sampleRate * seconds);
   const impulse = ctx.createBuffer(2, len, ctx.sampleRate);
   for (let ch = 0; ch < 2; ch++) {
@@ -1772,31 +1800,84 @@ function buildReverbImpulse(ctx, seconds = 2.4, decay = 2.6) {
   return impulse;
 }
 
-function ensureAudioGraph() {
-  // Audio graph stays active in Lightweight mode too so Reverb always works!
-  if (!audioCtx) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    audioCtx = new AC();
-    sourceNode = audioCtx.createMediaElementSource(audioEl);
-    dryGain = audioCtx.createGain();
-    wetGain = audioCtx.createGain();
+function needsAudioGraphNow() {
+  if (Number(state.reverbPercent) > 0) return true;
+  if (state.isBackground || document.hidden || state.settings.lightweightMode) return false;
+  return (state.settings.visualizerMode || "background") !== "off";
+}
+
+function updateAudioGraphRouting() {
+  if (!audioCtx || !sourceNode) return;
+  const wantReverb = Number(state.reverbPercent) > 0;
+  const wantAnalyser = !state.isBackground && !document.hidden && !state.settings.lightweightMode && (state.settings.visualizerMode || "background") !== "off";
+
+  if (wantReverb && !convolverNode) {
     convolverNode = audioCtx.createConvolver();
-    convolverNode.buffer = buildReverbImpulse(audioCtx);
+    convolverNode.buffer = buildReverbImpulse(audioCtx, 2.0, 2.5);
+  }
+  if (wantAnalyser && !analyserNode) {
     analyserNode = audioCtx.createAnalyser();
     analyserNode.fftSize = 128;
     analyserNode.smoothingTimeConstant = 0.8;
     freqData = new Uint8Array(analyserNode.frequencyBinCount);
+  }
 
+  if (wantReverb === graphHasConvolver && wantAnalyser === graphHasAnalyser) return;
+  try { sourceNode.disconnect(); } catch {}
+  try { dryGain.disconnect(); } catch {}
+  try { wetGain.disconnect(); } catch {}
+  if (convolverNode) { try { convolverNode.disconnect(); } catch {} }
+  if (analyserNode) { try { analyserNode.disconnect(); } catch {} }
+
+  const outNode = wantAnalyser ? analyserNode : audioCtx.destination;
+  if (wantAnalyser) analyserNode.connect(audioCtx.destination);
+
+  if (wantReverb) {
     sourceNode.connect(dryGain);
+    dryGain.connect(outNode);
     sourceNode.connect(convolverNode);
     convolverNode.connect(wetGain);
-    dryGain.connect(analyserNode);
-    wetGain.connect(analyserNode);
-    analyserNode.connect(audioCtx.destination);
+    wetGain.connect(outNode);
+  } else {
+    // Bypass ConvolverNode completely when Reverb == 0% (eliminates continuous stereo FFT CPU drain!)
+    sourceNode.connect(outNode);
+  }
+  graphHasConvolver = wantReverb;
+  graphHasAnalyser = wantAnalyser;
+}
+
+function ensureAudioGraph(forceCreate = false) {
+  clearTimeout(suspendCtxTimer);
+  // Keep native low-power Android <audio> pipeline if Reverb == 0% and Visualizer is not active
+  if (!audioCtx && !forceCreate && !needsAudioGraphNow()) return;
+
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try { audioCtx = new AC({ latencyHint: "playback" }); } catch { audioCtx = new AC(); }
+    sourceNode = audioCtx.createMediaElementSource(audioEl);
+    dryGain = audioCtx.createGain();
+    wetGain = audioCtx.createGain();
+    graphHasConvolver = false;
+    graphHasAnalyser = false;
+    updateAudioGraphRouting();
     applyReverb();
+  } else {
+    updateAudioGraphRouting();
   }
   if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+}
+
+function suspendAudioGraphSoon(immediate = false) {
+  if (!audioCtx || audioCtx.state !== "running") return;
+  clearTimeout(suspendCtxTimer);
+  const run = () => {
+    if (audioCtx && audioCtx.state === "running" && audioEl.paused) {
+      audioCtx.suspend().catch(() => {});
+    }
+  };
+  if (immediate) run();
+  else suspendCtxTimer = setTimeout(run, 1500);
 }
 
 function applyPitchRate() {
@@ -1806,29 +1887,33 @@ function applyPitchRate() {
   audioEl.mozPreservesPitch = false;
   audioEl.webkitPreservesPitch = false;
   audioEl.playbackRate = Math.pow(2, st / 12);
-  const label = `${st >= 0 ? "+" : ""}${st} st`;
-  $("pitchBar").value = st;
-  $("pitchValue").textContent = label;
-  $("fsPitchBar").value = st;
-  $("fsPitchVal").textContent = label;
-  updateQuickFxBadge();
-  if (state.playingId) notifyAndroidPlayback(!audioEl.paused);
+  if (!state.isBackground) {
+    const label = `${st >= 0 ? "+" : ""}${st} st`;
+    $("pitchBar").value = st;
+    $("pitchValue").textContent = label;
+    $("fsPitchBar").value = st;
+    $("fsPitchVal").textContent = label;
+    updateQuickFxBadge();
+  }
 }
 
 function applyReverb() {
-  // Reverb works in BOTH normal and Lightweight mode!
+  // Reverb works in BOTH normal and Lightweight mode, and disconnects ConvolverNode at 0% to save battery!
   const pct = Math.max(0, Math.min(100, Number(state.reverbPercent) || 0));
   state.reverbPercent = pct;
-  $("reverbBar").value = pct;
-  $("reverbValue").textContent = `${pct}%`;
-  $("fsReverbBar").value = pct;
-  $("fsReverbVal").textContent = `${pct}%`;
-  if (dryGain && wetGain && audioCtx) {
+  if (!state.isBackground) {
+    $("reverbBar").value = pct;
+    $("reverbValue").textContent = `${pct}%`;
+    $("fsReverbBar").value = pct;
+    $("fsReverbVal").textContent = `${pct}%`;
+    updateQuickFxBadge();
+  }
+  updateAudioGraphRouting();
+  if (dryGain && wetGain && audioCtx && pct > 0) {
     const wet = (pct / 100) * 0.85;
     dryGain.gain.setTargetAtTime(Math.max(0.25, 1 - wet * 0.55), audioCtx.currentTime, 0.02);
     wetGain.gain.setTargetAtTime(wet, audioCtx.currentTime, 0.02);
   }
-  updateQuickFxBadge();
 }
 
 function updateQuickFxBadge() {
@@ -1842,12 +1927,13 @@ function updateQuickFxBadge() {
 function setPitch(val) {
   state.pitchSemitones = Number(val) || 0;
   applyPitchRate();
+  if (state.playingId) notifyAndroidPlayback(!audioEl.paused);
   if (state.settings.rememberAudioFx) { state.settings.lastPitch = state.pitchSemitones; saveSettings(); }
 }
 
 function setReverb(val) {
-  if (Number(val) > 0) ensureAudioGraph();
   state.reverbPercent = Number(val) || 0;
+  if (state.reverbPercent > 0) ensureAudioGraph(true);
   applyReverb();
   if (state.settings.rememberAudioFx) { state.settings.lastReverb = state.reverbPercent; saveSettings(); }
 }
@@ -2720,6 +2806,7 @@ function applyLightweightMode() {
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     clearVisualizers();
     ["bgVisualizerCanvas", "npVisualizerCanvas", "fsVisualizerCanvas"].forEach(releaseCanvas);
+    updateAudioGraphRouting();
     resetDefaultAccent();
     state.translationCache = {};
   } else {
@@ -2784,7 +2871,7 @@ let lastSavedPosTs = 0;
 function persistPlaybackPosition(force = false) {
   if (!state.settings.rememberPlaybackState || !state.playingId) return;
   const now = Date.now();
-  if (!force && now - lastSavedPosTs < 3500) return;
+  if (!force && now - lastSavedPosTs < 15000) return;
   lastSavedPosTs = now;
   state.settings.lastSongId = state.playingId;
   state.settings.lastSongTime = Math.floor(audioEl.currentTime || 0);
@@ -3056,6 +3143,8 @@ on("setVisualizerModeTrigger", "click", () => {
     state.settings.visualizerMode = val;
     $("setVisualizerModeLabel").textContent = optionLabel("visualizerMode", val);
     clearVisualizers();
+    if (!audioEl.paused && val !== "off") ensureAudioGraph();
+    else updateAudioGraphRouting();
     if (!audioEl.paused) startAnimationLoop();
     saveSettings(true);
   });
@@ -3415,38 +3504,49 @@ on("installUpdateBtn", "click", triggerApkInstall);
 audioEl.addEventListener("play", () => {
   ensureAudioGraph();
   applyPitchRate();
+  notifyAndroidPlayback(true);
+  if (state.isBackground) {
+    uiDirtyFromBackground = true;
+    return;
+  }
   syncSongListPlayingStates();
   renderPlayer();
   updateMediaSession();
-  notifyAndroidPlayback(true);
   startAnimationLoop();
 });
 audioEl.addEventListener("pause", () => {
   persistPlaybackPosition(true);
+  notifyAndroidPlayback(false);
+  suspendAudioGraphSoon(state.isBackground);
+  if (state.isBackground) {
+    uiDirtyFromBackground = true;
+    return;
+  }
   syncSongListPlayingStates();
   renderPlayer();
   updateMediaSession();
-  notifyAndroidPlayback(false);
 });
 audioEl.addEventListener("ended", () => { if (!state.syncMode) playAdjacent(1, true); });
 audioEl.addEventListener("loadedmetadata", () => {
   applyPitchRate();
+  notifyAndroidPlayback(!audioEl.paused);
+  if (state.isBackground) return;
   updateSeekbarUI();
   renderAbLoop();
   updateActiveLyric(false);
-  notifyAndroidPlayback(!audioEl.paused);
 });
 audioEl.addEventListener("seeked", () => {
+  notifyAndroidPlayback(!audioEl.paused);
+  if (state.isBackground) return;
   updateSeekbarUI();
   updateActiveLyric(true);
-  notifyAndroidPlayback(!audioEl.paused);
 });
 
 let lastLwTick = 0;
 audioEl.addEventListener("timeupdate", () => {
   enforceAbLoop();
-  persistPlaybackPosition(false);
   if (document.hidden || state.isBackground) return;
+  persistPlaybackPosition(false);
   if (state.settings.lightweightMode) {
     const now = performance.now();
     if (now - lastLwTick < 900) return;
