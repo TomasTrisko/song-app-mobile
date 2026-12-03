@@ -200,6 +200,7 @@ const state = {
   upNextQueue: [],
   shuffleHistory: [],
   shuffleCursor: -1,
+  shuffleBags: {},
 };
 
 let songMap = new Map();
@@ -346,12 +347,14 @@ window.handleAndroidBackgroundState = function (isBg) {
   document.body.classList.toggle("app-background", bg);
   if (bg) {
     persistPlaybackPosition(true);
+    persistShuffleState(true);
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     clearVisualizers();
     ["bgVisualizerCanvas", "npVisualizerCanvas", "fsVisualizerCanvas"].forEach(releaseCanvas);
     updateAudioGraphRouting();
     if (audioEl.paused) suspendAudioGraphSoon(true);
   } else {
+    persistShuffleState(true);
     updateAudioGraphRouting();
     if (uiDirtyFromBackground) {
       uiDirtyFromBackground = false;
@@ -1465,15 +1468,76 @@ function closeFsLyrics() {
   setAndroidKeepScreenOn(false);
 }
 
-// ===================== PLAYBACK, SHUFFLE (80% NO-REPEAT + FULL HISTORY), QUEUE, A-B LOOP =====================
+// ===================== PLAYBACK, SHUFFLE (100% FULL CYCLE + 80% CROSS-CYCLE COOLDOWN + PERSISTENT HISTORY), QUEUE, A-B LOOP =====================
 function getPlayableQueue() {
   const base = state.playQueuePlaylistId ? getPlaylistSongs(state.playQueuePlaylistId) : sortSongsList(state.songs);
   return base.filter((s) => s.audioFile);
 }
 
+function randInt(max) {
+  if (max <= 1) return 0;
+  if (window.crypto?.getRandomValues) {
+    const buf = new Uint32Array(1);
+    const lim = Math.floor(0x100000000 / max) * max;
+    let r = 0;
+    do { window.crypto.getRandomValues(buf); r = buf[0]; } while (r >= lim);
+    return r % max;
+  }
+  return Math.floor(Math.random() * max);
+}
+
+const getShuffleQueueKey = () => state.playQueuePlaylistId || "__all__";
+let shuffleStateDirty = false;
+
+function persistShuffleState(force = false) {
+  if (!force && state.isBackground) {
+    shuffleStateDirty = true;
+    return;
+  }
+  if (force && !shuffleStateDirty && !state.shuffleHistory.length) return;
+  shuffleStateDirty = false;
+  try {
+    const maxH = Math.max(500, state.songs.length * 2);
+    const hist = state.shuffleHistory.slice(-maxH);
+    const shift = state.shuffleHistory.length - hist.length;
+    const cur = Math.max(-1, Math.min(hist.length - 1, state.shuffleCursor - shift));
+    localStorage.setItem("songapp_mobile_shuffle_state", JSON.stringify({ history: hist, cursor: cur, bags: state.shuffleBags }));
+  } catch {}
+}
+
+function restoreShuffleState() {
+  try {
+    const raw = JSON.parse(localStorage.getItem("songapp_mobile_shuffle_state") || "null");
+    if (!raw || typeof raw !== "object") return;
+    if (Array.isArray(raw.history)) {
+      const valid = raw.history.filter((id) => songMap.has(id));
+      state.shuffleHistory = valid;
+      const c = Number(raw.cursor);
+      state.shuffleCursor = valid.length ? (isFinite(c) && c >= 0 ? Math.min(valid.length - 1, c) : valid.length - 1) : -1;
+    }
+    if (raw.bags && typeof raw.bags === "object") {
+      const cleaned = {};
+      for (const [k, arr] of Object.entries(raw.bags)) {
+        if (Array.isArray(arr)) cleaned[k] = arr.filter((id) => songMap.has(id));
+      }
+      state.shuffleBags = cleaned;
+    }
+  } catch {}
+}
+
+function markPlayedInShuffleBag(id, qKey = getShuffleQueueKey()) {
+  if (!id) return;
+  const cur = Array.isArray(state.shuffleBags[qKey]) ? state.shuffleBags[qKey] : [];
+  if (!cur.includes(id)) {
+    cur.push(id);
+    state.shuffleBags[qKey] = cur;
+  }
+}
+
 function recordShuffleHistory(id) {
   if (!id) return;
-  if (state.shuffleCursor >= 0 && state.shuffleHistory[state.shuffleCursor] === id) return;
+  markPlayedInShuffleBag(id);
+  if (state.shuffleCursor >= 0 && state.shuffleHistory[state.shuffleCursor] === id) { persistShuffleState(); return; }
   if (state.shuffleCursor >= 0 && state.shuffleCursor < state.shuffleHistory.length - 1) {
     state.shuffleHistory = state.shuffleHistory.slice(0, state.shuffleCursor + 1);
   }
@@ -1483,6 +1547,7 @@ function recordShuffleHistory(id) {
     state.shuffleHistory.splice(0, state.shuffleHistory.length - maxHist);
   }
   state.shuffleCursor = state.shuffleHistory.length - 1;
+  persistShuffleState();
 }
 
 function ensureCurrentInShuffleHistory() {
@@ -1494,9 +1559,20 @@ function ensureCurrentInShuffleHistory() {
 function pickNextShuffleSong(playable) {
   const n = playable.length;
   if (n <= 1) return playable[0] || null;
-  // Block repeating the most recent 80% of playable songs (e.g. 8 out of 10 songs cannot repeat in a row)
-  const noRepeatWindow = Math.min(n - 1, Math.max(1, Math.floor(n * 0.8)));
+  const qKey = getShuffleQueueKey();
   const playableIds = new Set(playable.map((s) => s.id));
+  const bagPlayed = new Set((Array.isArray(state.shuffleBags[qKey]) ? state.shuffleBags[qKey] : []).filter((id) => playableIds.has(id)));
+  if (state.playingId && playableIds.has(state.playingId)) bagPlayed.add(state.playingId);
+
+  let unplayed = playable.filter((s) => !bagPlayed.has(s.id));
+  if (!unplayed.length) {
+    // Full 100% cycle completed -> start a fresh cycle while still respecting 80% cross-cycle cooldown
+    bagPlayed.clear();
+    state.shuffleBags[qKey] = [];
+    unplayed = playable;
+  }
+
+  const noRepeatWindow = Math.min(n - 1, Math.max(1, Math.floor(n * 0.8)));
   const recent = new Set();
   if (state.playingId && playableIds.has(state.playingId)) recent.add(state.playingId);
   const startIdx = state.shuffleCursor >= 0 ? Math.min(state.shuffleCursor, state.shuffleHistory.length - 1) : state.shuffleHistory.length - 1;
@@ -1504,10 +1580,19 @@ function pickNextShuffleSong(playable) {
     const sid = state.shuffleHistory[i];
     if (playableIds.has(sid)) recent.add(sid);
   }
-  let candidates = playable.filter((s) => !recent.has(s.id));
+
+  let candidates = unplayed.filter((s) => !recent.has(s.id));
+  if (!candidates.length) candidates = unplayed.filter((s) => s.id !== state.playingId);
+  if (!candidates.length) candidates = playable.filter((s) => !recent.has(s.id));
   if (!candidates.length) candidates = playable.filter((s) => s.id !== state.playingId);
-  if (!candidates.length) candidates = playable;
-  return candidates[Math.floor(Math.random() * candidates.length)];
+  const pool = candidates.length ? candidates : playable;
+  const pick = pool[randInt(pool.length)];
+  if (pick) {
+    bagPlayed.add(pick.id);
+    state.shuffleBags[qKey] = [...bagPlayed];
+    persistShuffleState();
+  }
+  return pick;
 }
 
 function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
@@ -1575,6 +1660,7 @@ function playAdjacent(step, isAutoEnd = false) {
         const prevId = state.shuffleHistory[i];
         if (prevId && prevId !== state.playingId && getSongById(prevId)?.audioFile) {
           state.shuffleCursor = i;
+          persistShuffleState();
           togglePlaySong(prevId, undefined, false);
           return;
         }
@@ -1589,6 +1675,7 @@ function playAdjacent(step, isAutoEnd = false) {
       if (pick) {
         state.shuffleHistory.unshift(pick.id);
         state.shuffleCursor = 0;
+        persistShuffleState();
         togglePlaySong(pick.id, undefined, false);
       }
       return;
@@ -1600,6 +1687,7 @@ function playAdjacent(step, isAutoEnd = false) {
         const nextId = state.shuffleHistory[i];
         if (nextId && nextId !== state.playingId && getSongById(nextId)?.audioFile) {
           state.shuffleCursor = i;
+          persistShuffleState();
           togglePlaySong(nextId, undefined, false);
           return;
         }
@@ -2567,6 +2655,10 @@ async function deleteSongById(id) {
       });
       state.shuffleCursor = Math.min(state.shuffleHistory.length - 1, state.shuffleCursor - removedBeforeOrAt);
     }
+    for (const k of Object.keys(state.shuffleBags)) {
+      if (Array.isArray(state.shuffleBags[k])) state.shuffleBags[k] = state.shuffleBags[k].filter((x) => x !== id);
+    }
+    persistShuffleState(true);
     if (state.playingId === id) {
       audioEl.pause();
       audioEl.removeAttribute("src");
@@ -2920,6 +3012,7 @@ async function loadAppData() {
   }
 
   rebuildSongIndex();
+  restoreShuffleState();
   applyInitialSettings();
   renderAllSongLists();
   loadNetworkInfo();
@@ -3291,7 +3384,7 @@ on("shuffleBtn", "click", () => {
   if (state.shuffle) ensureCurrentInShuffleHistory();
   if (state.settings.rememberPlaybackModes) { state.settings.lastShuffle = state.shuffle; saveSettings(true); }
   renderPlayer();
-  showToast(state.shuffle ? "Shuffle zapnut (80 % skladeb bez opakování)" : "Shuffle vypnut");
+  showToast(state.shuffle ? "Shuffle zapnut (100 % cyklus bez opakování)" : "Shuffle vypnut");
 });
 on("repeatBtn", "click", () => {
   const order = ["off", "all", "one"];
@@ -3516,6 +3609,7 @@ audioEl.addEventListener("play", () => {
 });
 audioEl.addEventListener("pause", () => {
   persistPlaybackPosition(true);
+  persistShuffleState(true);
   notifyAndroidPlayback(false);
   suspendAudioGraphSoon(state.isBackground);
   if (state.isBackground) {
@@ -3567,6 +3661,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("beforeunload", () => {
   setAndroidKeepScreenOn(false);
   persistPlaybackPosition(true);
+  persistShuffleState(true);
   saveSettings(true);
 });
 
