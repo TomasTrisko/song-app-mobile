@@ -1,11 +1,15 @@
 const OFFLINE_CACHE = "song-app-offline-v1";
 const DEFAULT_SETTINGS = {
   lightweightMode: false,
+  amoledBlack: false,
   themeMode: "color-dynamic-dark",
   dynamicColor: true,
   visualizerMode: "background",
   autoScrollLyrics: true,
   mediaSession: true,
+  pauseOnDisconnect: true,
+  hapticFeedback: true,
+  clipboardUrlPrompt: false,
   defaultVolume: 40,
   rememberVolume: false,
   rememberAudioFx: true,
@@ -90,8 +94,20 @@ const SELECT_OPTIONS = {
 
 const PATCH_NOTES = [
   {
-    version: "v1.2.1",
+    version: "v2.0.0 – Pulse",
     date: "Aktuální verze",
+    items: [
+      "<strong>Nový název a identita Pulse:</strong> Nová pulzní ikona aplikace, notifikací i spouštěcí animace při 100% zachování všech tvých skladeb, playlistů a nastavení.",
+      "<strong>Nativní Android audio engine (Media3 ExoPlayer + Hardware Offload):</strong> Hudba už neběží přes WebView, ale nativně v ExoPlayeru s hardwarovým dekódováním (DSP offload), nativním Vinyl Pitchem i nativním Reverbem. Při vypnuté obrazovce se WebView úplně uspí — drastická úspora baterie!",
+      "<strong>Automatická pauza při odpojení sluchátek:</strong> Okamžitá pauza při odpojení Bluetooth nebo kabelových sluchátek (přepínatelné v Nastavení).",
+      "<strong>Statistiky, Nejhranější a Nedávno hrané:</strong> Počítání reálně poslechnutých minut u každé skladby, rychlé filtry v knihovně a přehled statistik poslechu.",
+      "<strong>Kopírování a sdílení řádku lyrics + vkládání URL ze schránky:</strong> Podržením libovolného řádku lyrics (nebo tlačítkem Sdílet) lze řádek zkopírovat nebo sdílet; v Nastavení lze volitelně povolit rychlé vkládání YouTube odkazů ze schránky.",
+      "<strong>Haptická odezva, AMOLED Pure Black &amp; oprava překladu lyrics:</strong> Jemné vibrace při gestech a ovládání, čistě černý režim pro OLED displeje a oprava zobrazení přeloženého textu předešlé skladby.",
+    ],
+  },
+  {
+    version: "v1.2.1",
+    date: "Předchozí verze",
     items: [
       "<strong>Hluboká optimalizace baterie na pozadí (Audio-Only režim):</strong> Při vypnuté obrazovce nebo na pozadí se skryje a uspí celé grafické UI/GPU (žádné blur vrstvy, žádné překreslování, žádné ukládání do disku každé 3 s ani Google Translate na pozadí). Web Audio běží v úsporném režimu <code>latencyHint: playback</code>, <code>ConvolverNode</code> se zapojuje jen při Reverbu &gt; 0 %, <code>AnalyserNode</code> se na pozadí odpojuje, při pauze se WebView i AudioContext úplně uspí a <code>yt-dlp</code> se načítá až při importu.",
       "<strong>Vylepšený Shuffle (80 % bez opakování + historie zpět/vpřed):</strong> V režimu Shuffle se nesmí opakovat posledních 80 % přehratelných skladeb v řadě (např. z 10 skladeb min. 8 různých za sebou). Tlačítko Zpět i Další si nyní pamatuje přesnou historii přehraných skladeb.",
@@ -197,6 +213,8 @@ const state = {
   npTab: "player",
   fsLyricsOpen: false,
   isBackground: false,
+  libraryMode: "all",
+  stats: {},
   upNextQueue: [],
   shuffleHistory: [],
   shuffleCursor: -1,
@@ -300,8 +318,75 @@ function dismissLaunchSplash() {
 }
 setTimeout(dismissLaunchSplash, 1100);
 
-// ===================== NATIVE ANDROID BRIDGE & BACKGROUND OPTIMIZATION =====================
+// ===================== NATIVE ANDROID BRIDGE, EXOPLAYER SYNC & HAPTICS =====================
 const IS_NATIVE_ANDROID = Boolean(window.AndroidApp && typeof window.AndroidApp.isNative === "function" && window.AndroidApp.isNative());
+const USE_NATIVE_AUDIO = Boolean(IS_NATIVE_ANDROID && typeof window.AndroidApp.hasNativeAudio === "function" && window.AndroidApp.hasNativeAudio());
+
+const nativeAudio = {
+  playing: false,
+  currentTime: 0,
+  duration: 0,
+  volume: 0.4,
+  muted: false,
+};
+
+const isAudioPaused = () => (USE_NATIVE_AUDIO ? !nativeAudio.playing : audioEl.paused);
+const getAudioTime = () => (USE_NATIVE_AUDIO ? nativeAudio.currentTime : (isFinite(audioEl.currentTime) ? audioEl.currentTime : 0));
+const getAudioDuration = () => (USE_NATIVE_AUDIO ? nativeAudio.duration : (isFinite(audioEl.duration) ? audioEl.duration : 0));
+
+function triggerHaptic(style = "light") {
+  if (state.settings.hapticFeedback === false) return;
+  if (IS_NATIVE_ANDROID && typeof window.AndroidApp.haptic === "function") {
+    try { window.AndroidApp.haptic(style); return; } catch {}
+  }
+  try { if (navigator.vibrate) navigator.vibrate(style === "heavy" ? 18 : style === "medium" ? 12 : 7); } catch {}
+}
+
+function copyTextSmart(text) {
+  if (IS_NATIVE_ANDROID && typeof window.AndroidApp.copyToClipboard === "function") {
+    try { return Boolean(window.AndroidApp.copyToClipboard(text)); } catch {}
+  }
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).catch(() => {});
+    return true;
+  }
+  return false;
+}
+
+function shareTextSmart(text, title = "Pulse") {
+  if (IS_NATIVE_ANDROID && typeof window.AndroidApp.shareText === "function") {
+    try { window.AndroidApp.shareText(text, title); return; } catch {}
+  }
+  if (navigator.share) {
+    navigator.share({ title, text }).catch(() => {});
+    return;
+  }
+  copyTextSmart(text);
+  showToast("Zkopírováno do schránky");
+}
+
+function formatListenMinutes(totalSeconds) {
+  const sec = Math.max(0, Number(totalSeconds) || 0);
+  if (sec < 60) return sec > 0 ? "< 1 min" : "0 min";
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h} h ${m} min` : `${h} h`;
+}
+
+function formatRelativeTime(ts) {
+  const diff = Math.max(0, Date.now() - (Number(ts) || 0));
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return "právě teď";
+  if (mins < 60) return `před ${mins} min`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `před ${hrs} h`;
+  const days = Math.floor(hrs / 24);
+  if (days === 1) return "včera";
+  if (days < 7) return `před ${days} dny`;
+  return new Date(ts).toLocaleDateString("cs-CZ");
+}
 
 function setAndroidKeepScreenOn(keepOn) {
   if (IS_NATIVE_ANDROID && typeof window.AndroidApp.setKeepScreenOn === "function") {
@@ -310,7 +395,8 @@ function setAndroidKeepScreenOn(keepOn) {
 }
 
 function notifyAndroidPlayback(playing) {
-  if (!IS_NATIVE_ANDROID) return;
+  // When USE_NATIVE_AUDIO is active, MusicForegroundService updates MediaSession & Notification directly!
+  if (!IS_NATIVE_ANDROID || USE_NATIVE_AUDIO) return;
   const song = getSongById(state.playingId);
   if (!song) {
     try { window.AndroidApp.stopPlaybackNotification(); } catch {}
@@ -323,20 +409,110 @@ function notifyAndroidPlayback(playing) {
   try {
     if (typeof window.AndroidApp.updatePlaybackMedia === "function") {
       window.AndroidApp.updatePlaybackMedia(
-        song.title || "Song App",
+        song.title || "Pulse",
         song.artist || "Neznámý interpret",
-        song.album || "Song App",
+        song.album || "Pulse",
         cover,
         Boolean(playing),
         posMs,
         durMs,
         speed
       );
-    } else if (typeof window.AndroidApp.updatePlaybackNotification === "function") {
-      window.AndroidApp.updatePlaybackNotification(song.title || "Song App", song.artist || "Neznámý interpret", Boolean(playing));
     }
   } catch {}
 }
+
+let nativePollTimer = null;
+function stopNativePoll() {
+  if (nativePollTimer) { clearInterval(nativePollTimer); nativePollTimer = null; }
+}
+function startNativePoll() {
+  if (!USE_NATIVE_AUDIO || state.isBackground || document.hidden || !nativeAudio.playing || nativePollTimer) return;
+  const stepMs = state.settings.lightweightMode ? 900 : 250;
+  nativePollTimer = setInterval(() => {
+    if (state.isBackground || document.hidden || !nativeAudio.playing) { stopNativePoll(); return; }
+    try {
+      const raw = window.AndroidApp.nativeGetStateJson();
+      if (raw && raw.startsWith("{")) {
+        const st = JSON.parse(raw);
+        if (typeof st.positionMs === "number") nativeAudio.currentTime = st.positionMs / 1000;
+        if (typeof st.durationMs === "number" && st.durationMs > 0) nativeAudio.duration = st.durationMs / 1000;
+        if (typeof st.playing === "boolean" && st.playing !== nativeAudio.playing) {
+          window.onNativePlayerState(st);
+          return;
+        }
+        updateSeekbarUI();
+        updateActiveLyric(true);
+      }
+    } catch {}
+  }, stepMs);
+}
+
+window.onNativePlayerState = function (st) {
+  if (!st || typeof st !== "object") return;
+  const prevSongId = state.playingId;
+  const newSongId = st.playingId || null;
+  const songChanged = prevSongId !== newSongId;
+
+  nativeAudio.playing = Boolean(st.playing);
+  if (typeof st.positionMs === "number") nativeAudio.currentTime = Math.max(0, st.positionMs / 1000);
+  if (typeof st.durationMs === "number" && st.durationMs >= 0) nativeAudio.duration = st.durationMs / 1000;
+  if (typeof st.volume === "number") nativeAudio.volume = st.volume;
+  if (typeof st.muted === "boolean") nativeAudio.muted = st.muted;
+
+  state.playingId = newSongId;
+  if (songChanged && newSongId) {
+    state.selectedId = newSongId;
+    state.parsedLyrics = null;
+    state.renderedLyricsKey = "";
+    state.activeLyricIdx = -1;
+    cachedDetailLyricNodes = [];
+  }
+  if (typeof st.shuffle === "boolean") state.shuffle = st.shuffle;
+  if (typeof st.repeatMode === "string") state.repeatMode = st.repeatMode;
+  if (typeof st.pitch === "number") state.pitchSemitones = st.pitch;
+  if (typeof st.reverb === "number") state.reverbPercent = st.reverb;
+  if (typeof st.loopAMs === "number") state.loopA = st.loopAMs >= 0 ? st.loopAMs / 1000 : null;
+  if (typeof st.loopBMs === "number") state.loopB = st.loopBMs >= 0 ? st.loopBMs / 1000 : null;
+  if (st.queuePlaylistId !== undefined) state.playQueuePlaylistId = st.queuePlaylistId || null;
+  if (Array.isArray(st.upNextQueue)) state.upNextQueue = st.upNextQueue;
+
+  if (state.isBackground) {
+    uiDirtyFromBackground = true;
+    stopNativePoll();
+    return;
+  }
+
+  const song = getSongById(state.playingId || state.selectedId);
+  if (songChanged && song) {
+    applyDynamicColor(song);
+    if (state.npOpen && state.npTab === "lyrics") scheduleAutoTranslate(song);
+    if (state.fsLyricsOpen) scheduleAutoTranslate(song);
+  }
+  syncSongListPlayingStates();
+  renderPlayer();
+  if (state.npOpen || songChanged) renderNowPlaying();
+  if (state.fsLyricsOpen) renderFsLyrics(songChanged);
+  syncFxControlsOnly();
+  syncVolumeUI(nativeAudio.muted ? 0 : nativeAudio.volume);
+  updateSeekbarUI();
+  updateActiveLyric(false);
+
+  if (nativeAudio.playing) {
+    startNativePoll();
+    startAnimationLoop();
+  } else {
+    stopNativePoll();
+  }
+};
+
+window.onNativeStats = function (obj) {
+  if (!obj || typeof obj !== "object") return;
+  state.stats = obj;
+  updateSettingsStatsPreview();
+  if (state.libraryMode === "top" || state.libraryMode === "recent") renderLibrary();
+  if ($("statsSheet")?.classList.contains("open")) renderStatsSheet();
+};
 
 let uiDirtyFromBackground = false;
 window.handleAndroidBackgroundState = function (isBg) {
@@ -346,16 +522,30 @@ window.handleAndroidBackgroundState = function (isBg) {
   document.body.classList.toggle("auto-lightweight", bg);
   document.body.classList.toggle("app-background", bg);
   if (bg) {
-    persistPlaybackPosition(true);
-    persistShuffleState(true);
+    stopNativePoll();
+    if (!USE_NATIVE_AUDIO) {
+      persistPlaybackPosition(true);
+      persistShuffleState(true);
+      updateAudioGraphRouting();
+      if (audioEl.paused) suspendAudioGraphSoon(true);
+    }
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     clearVisualizers();
     ["bgVisualizerCanvas", "npVisualizerCanvas", "fsVisualizerCanvas"].forEach(releaseCanvas);
-    updateAudioGraphRouting();
-    if (audioEl.paused) suspendAudioGraphSoon(true);
   } else {
-    persistShuffleState(true);
-    updateAudioGraphRouting();
+    if (USE_NATIVE_AUDIO) {
+      try {
+        const s = JSON.parse(window.AndroidApp.nativeGetStateJson());
+        if (s) window.onNativePlayerState(s);
+      } catch {}
+      try {
+        const st = JSON.parse(window.AndroidApp.nativeGetStatsJson());
+        if (st) window.onNativeStats(st);
+      } catch {}
+    } else {
+      persistShuffleState(true);
+      updateAudioGraphRouting();
+    }
     if (uiDirtyFromBackground) {
       uiDirtyFromBackground = false;
       const curSong = getSongById(state.playingId || state.selectedId);
@@ -364,18 +554,22 @@ window.handleAndroidBackgroundState = function (isBg) {
       renderPlayer();
       if (state.npOpen) renderNowPlaying();
       if (state.fsLyricsOpen) renderFsLyrics(true);
-      applyPitchRate();
+      syncFxControlsOnly();
     }
     updateSeekbarUI();
     updateActiveLyric(false);
-    if (!audioEl.paused && !state.settings.lightweightMode) {
-      if (needsAudioGraphNow()) ensureAudioGraph();
+    if (!isAudioPaused() && !state.settings.lightweightMode) {
+      if (!USE_NATIVE_AUDIO && needsAudioGraphNow()) ensureAudioGraph();
+      if (USE_NATIVE_AUDIO) startNativePoll();
       startAnimationLoop();
+    } else if (!isAudioPaused() && USE_NATIVE_AUDIO) {
+      startNativePoll();
     }
   }
 };
 
 window.handleAndroidMediaAction = function (act) {
+  if (USE_NATIVE_AUDIO) return; // Handled directly by MusicForegroundService
   if (act === "play") {
     if (!state.playingId) return;
     ensureAudioGraph();
@@ -395,6 +589,7 @@ window.handleAndroidMediaAction = function (act) {
 };
 
 window.handleAndroidMediaSeek = function (posMs) {
+  if (USE_NATIVE_AUDIO) return;
   if (!state.playingId || !isFinite(audioEl.duration) || audioEl.duration <= 0) return;
   const sec = Math.max(0, Math.min(audioEl.duration, Number(posMs) / 1000));
   audioEl.currentTime = sec;
@@ -406,9 +601,11 @@ window.handleAndroidMediaSeek = function (posMs) {
 
 window.handleAndroidBack = function () {
   const sheets = [
+    "lyricActionSheet",
     "customSelectSheet",
     "duplicateModal",
     "deleteModal",
+    "statsSheet",
     "patchNotesSheet",
     "playlistImportSheet",
     "addToPlaylistModal",
@@ -554,6 +751,162 @@ function openPatchNotes() {
   $("patchNotesSheet").classList.add("open");
 }
 
+// ===================== LISTENING STATS, LYRIC SHARE SHEET & OPT-IN CLIPBOARD =====================
+function getSongStat(id) {
+  const st = state.stats && state.stats[id];
+  return st ? { playCount: Number(st.playCount || 0), totalSeconds: Number(st.totalSeconds || 0), lastPlayedAt: Number(st.lastPlayedAt || 0) } : { playCount: 0, totalSeconds: 0, lastPlayedAt: 0 };
+}
+
+function updateSettingsStatsPreview() {
+  const el = $("settingsStatsPreview");
+  if (!el) return;
+  let totSec = 0, totPlays = 0;
+  for (const s of state.songs) {
+    const st = getSongStat(s.id);
+    totSec += st.totalSeconds;
+    totPlays += st.playCount;
+  }
+  el.textContent = totPlays > 0
+    ? `Celkem ${formatListenMinutes(totSec)} poslechu • ${totPlays} přehrání`
+    : "Nejhranější skladby, nedávno hrané a celkový čas poslechu.";
+}
+
+function renderStatsSheet() {
+  let totSec = 0, totPlays = 0, listenedCount = 0;
+  const enriched = state.songs.map((s) => {
+    const st = getSongStat(s.id);
+    totSec += st.totalSeconds;
+    totPlays += st.playCount;
+    if (st.playCount > 0 || st.totalSeconds > 0) listenedCount++;
+    return { song: s, ...st };
+  });
+
+  $("statsSummaryGrid").innerHTML = `
+    <div class="stats-tile"><span class="stats-val">${formatListenMinutes(totSec)}</span><span class="stats-lbl">Celkem poslechu</span></div>
+    <div class="stats-tile"><span class="stats-val">${totPlays}</span><span class="stats-lbl">Přehrání</span></div>
+    <div class="stats-tile"><span class="stats-val">${listenedCount}</span><span class="stats-lbl">Poslouchaných</span></div>
+  `;
+
+  const top = enriched
+    .filter((x) => x.totalSeconds > 0 || x.playCount > 0)
+    .sort((a, b) => (b.totalSeconds - a.totalSeconds) || (b.playCount - a.playCount))
+    .slice(0, 10);
+
+  $("statsTopList").innerHTML = top.length
+    ? top.map((x, i) => `
+      <div class="stats-song-row" data-stats-play="${escapeHtml(x.song.id)}">
+        <span class="stats-rank">#${i + 1}</span>
+        <div class="row-cover" style="width:42px;height:42px;">${renderCoverHtml(x.song, 18)}</div>
+        <div class="row-info">
+          <div class="card-title ellipsis">${escapeHtml(x.song.title)}</div>
+          <div class="card-artist ellipsis">${escapeHtml(x.song.artist || "Neznámý interpret")}</div>
+        </div>
+        <div style="text-align:right;flex-shrink:0;">
+          <div class="tiny-badge time-stat">${formatListenMinutes(x.totalSeconds)}</div>
+          <div style="font-size:0.68rem;color:var(--text-muted);margin-top:3px;">${x.playCount}×</div>
+        </div>
+      </div>`).join("")
+    : `<div class="setting-desc">Zatím tu nejsou žádná data. Pusť si pár skladeb a statistiky se začnou počítat!</div>`;
+
+  const recent = enriched
+    .filter((x) => x.lastPlayedAt > 0)
+    .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt)
+    .slice(0, 10);
+
+  $("statsRecentList").innerHTML = recent.length
+    ? recent.map((x) => `
+      <div class="stats-song-row" data-stats-play="${escapeHtml(x.song.id)}">
+        <div class="row-cover" style="width:40px;height:40px;">${renderCoverHtml(x.song, 17)}</div>
+        <div class="row-info">
+          <div class="card-title ellipsis">${escapeHtml(x.song.title)}</div>
+          <div class="card-artist ellipsis">${escapeHtml(x.song.artist || "Neznámý interpret")} • ${formatRelativeTime(x.lastPlayedAt)}</div>
+        </div>
+        <span class="tiny-badge time-stat">${formatListenMinutes(x.totalSeconds)}</span>
+      </div>`).join("")
+    : `<div class="setting-desc">Zatím jsi nepřehrál žádnou skladbu.</div>`;
+}
+
+function openStatsSheet() {
+  if (USE_NATIVE_AUDIO && typeof window.AndroidApp.nativeGetStatsJson === "function") {
+    try {
+      const raw = window.AndroidApp.nativeGetStatsJson();
+      if (raw && raw.startsWith("{")) state.stats = JSON.parse(raw);
+    } catch {}
+  }
+  renderStatsSheet();
+  triggerHaptic("light");
+  $("statsSheet").classList.add("open");
+}
+
+function closeStatsSheet() {
+  $("statsSheet").classList.remove("open");
+}
+
+let activeLyricSheetCtx = null;
+function openLyricActionSheet(lineIdx = null) {
+  const song = getSongById(state.playingId || state.selectedId);
+  if (!song || !song.lyrics?.trim()) { showToast("Skladba nemá žádné lyrics.", true); return; }
+  const parsed = parseLyrics(song.lyrics);
+  const selectedLang = getSelectedTranslateLang();
+  const ck = selectedLang ? getTranslationCacheKey(song, selectedLang) : "";
+  const cachedTr = ck ? state.translationCache[ck] : null;
+  const showTr = Boolean(cachedTr && state.activeTranslationLang === selectedLang && state.translationMode !== "original");
+
+  let idx = lineIdx;
+  if (idx === null || idx < 0 || !parsed.lines[idx] || parsed.lines[idx].isEmpty) {
+    idx = state.activeLyricIdx >= 0 && parsed.lines[state.activeLyricIdx] && !parsed.lines[state.activeLyricIdx].isEmpty
+      ? state.activeLyricIdx
+      : parsed.lines.findIndex((l) => !l.isEmpty);
+  }
+  const lineObj = idx >= 0 ? parsed.lines[idx] : null;
+  const origText = lineObj ? lineObj.text : "";
+  const trText = showTr && idx >= 0 && cachedTr[idx] ? cachedTr[idx] : "";
+  const displayLine = state.translationMode === "only" && trText ? trText : origText;
+  const subLine = state.translationMode === "both" && trText && trText !== origText ? trText : "";
+  const songLabel = `${song.artist ? `${song.artist} – ` : ""}${song.title || "Bez názvu"}`;
+
+  activeLyricSheetCtx = { song, idx, displayLine, subLine, songLabel, parsed };
+  $("lyricActionQuote").innerHTML = `
+    <div>„${escapeHtml(displayLine || song.title)}“</div>
+    ${subLine ? `<div class="lyric-quote-sub">${escapeHtml(subLine)}</div>` : ""}
+    <div class="lyric-quote-meta">${escapeHtml(songLabel)}</div>
+  `;
+  $("lyricActionSeekBtn").style.display = idx >= 0 && song.audioFile ? "flex" : "none";
+  triggerHaptic("medium");
+  $("lyricActionSheet").classList.add("open");
+}
+
+function closeLyricActionSheet() {
+  $("lyricActionSheet").classList.remove("open");
+  activeLyricSheetCtx = null;
+}
+
+function refreshClipboardUrlPill(btnId, inputId) {
+  const btn = $(btnId);
+  if (!btn) return;
+  btn.style.display = "none";
+  btn.dataset.clipUrl = "";
+  if (!state.settings.clipboardUrlPrompt) return;
+
+  const showIfUrl = (raw) => {
+    const text = String(raw || "").trim();
+    const match = text.match(/https?:\/\/[^\s"'<>]+/i);
+    if (!match) return;
+    const url = match[0];
+    if ($(inputId)?.value?.trim() === url) return;
+    btn.dataset.clipUrl = url;
+    const shortUrl = url.length > 46 ? url.slice(0, 46) + "..." : url;
+    btn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1"></rect></svg><span class="ellipsis">Vložit ze schránky: ${escapeHtml(shortUrl)}</span>`;
+    btn.style.display = "flex";
+  };
+
+  if (IS_NATIVE_ANDROID && typeof window.AndroidApp.getClipboardText === "function") {
+    try { showIfUrl(window.AndroidApp.getClipboardText()); } catch {}
+  } else if (navigator.clipboard?.readText) {
+    navigator.clipboard.readText().then(showIfUrl).catch(() => {});
+  }
+}
+
 // ===================== CUSTOM IN-APP SELECT & CONFIRM SHEETS =====================
 let customSelectCallback = null;
 function openCustomSelect(title, options, currentVal, onSelect) {
@@ -644,7 +997,7 @@ function openNowPlaying(tab = null) {
   sheet.classList.add("open");
   renderNowPlaying();
   updateSeekbarUI();
-  if (!audioEl.paused) startAnimationLoop();
+  if (!isAudioPaused()) startAnimationLoop();
 }
 
 function closeNowPlaying() {
@@ -654,7 +1007,7 @@ function closeNowPlaying() {
   sheet.style.transform = "";
   sheet.style.opacity = "";
   sheet.classList.remove("open");
-  if (!audioEl.paused) startAnimationLoop();
+  if (!isAudioPaused()) startAnimationLoop();
 }
 
 function setNpTab(tab) {
@@ -669,7 +1022,7 @@ function setNpTab(tab) {
       renderLyricsView(song, false);
       scheduleAutoTranslate(song);
     }
-    if (!audioEl.paused) startAnimationLoop();
+    if (!isAudioPaused()) startAnimationLoop();
   }
   if (tab === "fx") renderUpNextList();
 }
@@ -680,6 +1033,7 @@ let plImportLastCount = -1;
 
 function openPlaylistImportSheet() {
   $("playlistImportSheet").classList.add("open");
+  refreshClipboardUrlPill("pasteClipboardPlBtn", "plImportUrlInput");
   pollPlaylistImportStatus(true);
 }
 
@@ -784,6 +1138,7 @@ async function refreshSongsAndPlaylistsOnly() {
     ]);
     if (songsRes.ok) { state.songs = await songsRes.json(); rebuildSongIndex(); }
     if (plRes && plRes.ok) state.playlists = await plRes.json();
+    if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
     $("offlineCountLabel").textContent = String(state.songs.length);
     renderAllSongLists();
   } catch {}
@@ -791,10 +1146,14 @@ async function refreshSongsAndPlaylistsOnly() {
 
 // ===================== RENDER SONG LISTS & PLAYLISTS =====================
 function songRowHtml(song, opts = {}) {
-  const isPlaying = state.playingId === song.id && !audioEl.paused;
+  const isPlaying = state.playingId === song.id && !isAudioPaused();
   const isCurrent = state.playingId === song.id;
   const hasLrc = /\[\d{1,2}:\d{2}/.test(song.lyrics || "");
   const hasLyrics = Boolean(song.lyrics && song.lyrics.trim());
+  const st = getSongStat(song.id);
+  const timeBadge = st.totalSeconds >= 60 || st.playCount > 0
+    ? `<span class="tiny-badge time-stat">${formatListenMinutes(st.totalSeconds)}</span>`
+    : "";
 
   const reorderHtml = opts.reorder ? `
     <div class="reorder-btns">
@@ -813,6 +1172,7 @@ function songRowHtml(song, opts = {}) {
         <div class="row-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")}${song.album ? ` • ${escapeHtml(song.album)}` : ""}</div>
         <div class="row-badges">
           ${hasLrc ? `<span class="tiny-badge synced">LRC</span>` : hasLyrics ? `<span class="tiny-badge">Lyrics</span>` : ""}
+          ${timeBadge}
         </div>
       </div>
       ${reorderHtml}
@@ -821,12 +1181,15 @@ function songRowHtml(song, opts = {}) {
 }
 
 function songCardHtml(song) {
-  const isPlaying = state.playingId === song.id && !audioEl.paused;
+  const isPlaying = state.playingId === song.id && !isAudioPaused();
   const isCurrent = state.playingId === song.id;
+  const st = getSongStat(song.id);
+  const timePill = st.totalSeconds >= 60 ? `<span class="card-time-pill">${formatListenMinutes(st.totalSeconds)}</span>` : "";
   return `
     <div class="song-card${isCurrent ? " playing" : ""}" data-song-id="${escapeHtml(song.id)}">
       <div class="card-cover">
         ${renderCoverHtml(song, 34)}
+        ${timePill}
         <button type="button" class="card-play-fab" data-play-id="${escapeHtml(song.id)}" title="Přehrát">
           ${isPlaying ? ICONS.pause(16) : ICONS.play(16)}
         </button>
@@ -842,17 +1205,34 @@ function songCardHtml(song) {
 }
 
 function renderLibrary() {
-  const list = sortSongsList(state.songs);
+  let list = sortSongsList(state.songs);
+  if (state.libraryMode === "top") {
+    list = [...state.songs]
+      .filter((s) => { const st = getSongStat(s.id); return st.totalSeconds > 0 || st.playCount > 0; })
+      .sort((a, b) => {
+        const sa = getSongStat(a.id), sb = getSongStat(b.id);
+        return (sb.totalSeconds - sa.totalSeconds) || (sb.playCount - sa.playCount);
+      });
+  } else if (state.libraryMode === "recent") {
+    list = [...state.songs]
+      .filter((s) => getSongStat(s.id).lastPlayedAt > 0)
+      .sort((a, b) => getSongStat(b.id).lastPlayedAt - getSongStat(a.id).lastPlayedAt);
+  }
   $("libraryCountLabel").textContent = `${state.songs.length} písniček`;
   $("offlineCountLabel").textContent = String(state.songs.length);
   const container = $("librarySongs");
-  if (list.length === 0) {
+  if (state.songs.length === 0) {
     container.className = "";
     container.innerHTML = `<div class="empty-state">Zatím tu nejsou žádné písničky.<br/>Klepni nahoře na <strong>Přidat</strong>.</div>`;
     return;
   }
+  if (list.length === 0) {
+    container.className = "";
+    container.innerHTML = `<div class="empty-state">Zatím nemáš žádné přehrání pro tento filtr.<br/>Pusť si pár skladeb a objeví se zde!</div>`;
+    return;
+  }
   const viewMode = state.settings.viewMode || "grid";
-  const useList = state.settings.lightweightMode || viewMode === "list";
+  const useList = state.settings.lightweightMode || viewMode === "list" || state.libraryMode !== "all";
   container.className = useList ? "songs-list" : "songs-grid";
   container.innerHTML = useList ? list.map((s) => songRowHtml(s)).join("") : list.map(songCardHtml).join("");
   $("viewToggleIcon").innerHTML = useList
@@ -936,7 +1316,7 @@ function renderAllSongLists() {
 // Fast O(visible) in-place update on play/pause/skip without destroying DOM or reloading cover images
 function syncSongListPlayingStates() {
   const curId = state.playingId;
-  const isPlaying = Boolean(curId && !audioEl.paused);
+  const isPlaying = Boolean(curId && !isAudioPaused());
   ["librarySongs", "playlistSongsList", "searchResults"].forEach((cid) => {
     const box = $(cid);
     if (!box) return;
@@ -1174,9 +1554,9 @@ function scheduleAutoTranslate(song) {
     }, 450);
   };
 
-  if (state.playingId === song.id && audioEl.readyState < 3 && !audioEl.paused) {
+  if (!USE_NATIVE_AUDIO && state.playingId === song.id && audioEl.readyState < 3 && !audioEl.paused) {
     audioEl.addEventListener("canplay", start, { once: true });
-  } else if (state.playingId === song.id && audioEl.readyState < 3) {
+  } else if (!USE_NATIVE_AUDIO && state.playingId === song.id && audioEl.readyState < 3) {
     audioEl.addEventListener("playing", start, { once: true });
   } else {
     start();
@@ -1289,14 +1669,14 @@ function updateActiveLyric(shouldScroll = true) {
   if (!song || state.playingId !== song.id) return;
 
   const lines = state.parsedLyrics.lines;
-  const t = audioEl.currentTime;
+  const t = getAudioTime();
   let activeIdx = -1;
   if (state.parsedLyrics.mode === "lrc") {
     for (let i = 0; i < lines.length; i++) {
       if (!lines[i].isEmpty && lines[i].time !== null && lines[i].time <= t + 0.08) activeIdx = i;
     }
   } else {
-    const autoTimes = getCachedAutoTimes(lines, audioEl.duration);
+    const autoTimes = getCachedAutoTimes(lines, getAudioDuration());
     if (autoTimes) {
       for (let i = 0; i < lines.length; i++) {
         if (!lines[i].isEmpty && autoTimes[i] <= t) activeIdx = i;
@@ -1332,21 +1712,34 @@ function startSyncMode() {
   state.syncLines = parsed.lines.map((l) => ({ text: l.text, time: null, isEmpty: l.isEmpty }));
   state.syncCursor = findNextNonEmptyIndex(state.syncLines, 0);
   state.syncMode = true;
-  if (state.playingId !== song.id) {
-    state.playingId = song.id;
-    audioEl.src = song.audioFile;
-    audioEl.currentTime = 0;
+  if (USE_NATIVE_AUDIO) {
+    try {
+      if (state.playingId === song.id) {
+        window.AndroidApp.nativeSeekTo(0);
+        window.AndroidApp.nativePlay();
+      } else {
+        state.playingId = song.id;
+        window.AndroidApp.nativePlaySong(song.id, state.playQueuePlaylistId || "", true);
+      }
+    } catch {}
   } else {
-    audioEl.currentTime = 0;
+    if (state.playingId !== song.id) {
+      state.playingId = song.id;
+      audioEl.src = song.audioFile;
+      audioEl.currentTime = 0;
+    } else {
+      audioEl.currentTime = 0;
+    }
+    audioEl.play().catch(() => {});
   }
-  audioEl.play().catch(() => {});
   renderLyricsView(song, true);
 }
 
 function stampNextSyncLine() {
   if (!state.syncMode || state.syncCursor < 0) return;
-  state.syncLines[state.syncCursor].time = audioEl.currentTime;
+  state.syncLines[state.syncCursor].time = getAudioTime();
   state.syncCursor = findNextNonEmptyIndex(state.syncLines, state.syncCursor + 1);
+  triggerHaptic("light");
   const song = getSongById(state.playingId || state.selectedId);
   renderLyricsView(song, true);
   if (state.syncCursor < 0) showToast("Všechny řádky označeny. Klepni na Uložit.");
@@ -1359,7 +1752,13 @@ function undoSyncLine() {
     if (!state.syncLines[i].isEmpty && state.syncLines[i].time !== null) {
       state.syncLines[i].time = null;
       state.syncCursor = i;
-      audioEl.currentTime = Math.max(0, audioEl.currentTime - 2);
+      const backSec = Math.max(0, getAudioTime() - 2);
+      if (USE_NATIVE_AUDIO) {
+        nativeAudio.currentTime = backSec;
+        try { window.AndroidApp.nativeSeekTo(Math.round(backSec * 1000)); } catch {}
+      } else {
+        audioEl.currentTime = backSec;
+      }
       renderLyricsView(getSongById(state.playingId || state.selectedId), true);
       return;
     }
@@ -1439,10 +1838,10 @@ function renderFsLyrics(force = false) {
     cachedFsLyricNodes = Array.from($("fsLyricsContent").querySelectorAll(".fs-lyric-line[data-fs-idx]"));
   }
   syncFsActiveLyric(state.activeLyricIdx, false);
-  const playing = !audioEl.paused;
+  const playing = !isAudioPaused();
   $("fsPlayIcon").style.display = playing ? "none" : "block";
   $("fsPauseIcon").style.display = playing ? "block" : "none";
-  syncVolumeUI(audioEl.muted ? 0 : audioEl.volume);
+  syncVolumeUI(USE_NATIVE_AUDIO ? (nativeAudio.muted ? 0 : nativeAudio.volume) : (audioEl.muted ? 0 : audioEl.volume));
   updateSeekbarUI();
 }
 
@@ -1469,7 +1868,7 @@ function openFsLyrics() {
   setAndroidKeepScreenOn(true);
   renderFsLyrics(true);
   scheduleAutoTranslate(song);
-  if (!audioEl.paused) startAnimationLoop();
+  if (!isAudioPaused()) startAnimationLoop();
 }
 
 function closeFsLyrics() {
@@ -1611,6 +2010,13 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
 
   if (queuePlaylistId !== undefined) state.playQueuePlaylistId = queuePlaylistId;
   state.selectedId = id;
+  triggerHaptic("light");
+
+  if (USE_NATIVE_AUDIO) {
+    const qArg = queuePlaylistId === undefined ? "__KEEP__" : (queuePlaylistId || "");
+    try { window.AndroidApp.nativePlaySong(id, qArg, Boolean(recordHistory)); } catch {}
+    return;
+  }
 
   if (state.playingId === id) {
     ensureAudioGraph();
@@ -1651,6 +2057,14 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
 }
 
 function playAdjacent(step, isAutoEnd = false) {
+  if (USE_NATIVE_AUDIO) {
+    triggerHaptic("light");
+    try {
+      if (step >= 0) window.AndroidApp.nativeNext();
+      else window.AndroidApp.nativePrev();
+    } catch {}
+    return;
+  }
   if (isAutoEnd && state.repeatMode === "one" && state.playingId) {
     audioEl.currentTime = 0;
     audioEl.play().catch(() => {});
@@ -1725,9 +2139,14 @@ function playAdjacent(step, isAutoEnd = false) {
 function enqueueUpNext(songId) {
   const song = getSongById(songId);
   if (!song || !song.audioFile) { showToast("Písnička nemá audio.", true); return; }
-  state.upNextQueue.push(songId);
-  renderQueuePill();
-  renderUpNextList();
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeEnqueueUpNext(songId); } catch {}
+  } else {
+    state.upNextQueue.push(songId);
+    renderQueuePill();
+    renderUpNextList();
+  }
+  triggerHaptic("light");
   showToast(`Zařazeno jako další: ${song.title}`);
 }
 
@@ -1751,7 +2170,7 @@ function renderUpNextList() {
 }
 
 function renderAbLoop() {
-  const dur = audioEl.duration;
+  const dur = getAudioDuration();
   const hasA = state.loopA !== null;
   const hasB = state.loopB !== null;
   $("abLoopBtn").classList.toggle("active", hasA);
@@ -1771,27 +2190,39 @@ function renderAbLoop() {
 }
 
 function handleAbLoopClick() {
-  if (!state.playingId || !isFinite(audioEl.duration)) { showToast("Nejprve spusť písničku.", true); return; }
+  const dur = getAudioDuration();
+  if (!state.playingId || !isFinite(dur) || dur <= 0) { showToast("Nejprve spusť písničku.", true); return; }
+  triggerHaptic("light");
   if (state.loopA === null) {
-    state.loopA = audioEl.currentTime;
+    state.loopA = getAudioTime();
     state.loopB = null;
+    if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeSetAbLoop(Math.round(state.loopA * 1000), -1); } catch {} }
     showToast(`Bod A nastaven (${formatTime(state.loopA)})`);
   } else if (state.loopB === null) {
-    const t = audioEl.currentTime;
+    const t = getAudioTime();
     if (t <= state.loopA + 0.4) { showToast("Bod B musí být až za bodem A.", true); return; }
     state.loopB = t;
-    audioEl.currentTime = state.loopA;
-    startAnimationLoop();
+    if (USE_NATIVE_AUDIO) {
+      try {
+        window.AndroidApp.nativeSetAbLoop(Math.round(state.loopA * 1000), Math.round(state.loopB * 1000));
+        window.AndroidApp.nativeSeekTo(Math.round(state.loopA * 1000));
+      } catch {}
+    } else {
+      audioEl.currentTime = state.loopA;
+      startAnimationLoop();
+    }
     showToast("Smyčka A–B aktivní");
   } else {
     state.loopA = null;
     state.loopB = null;
+    if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeSetAbLoop(-1, -1); } catch {} }
     showToast("Smyčka A–B zrušena");
   }
   renderAbLoop();
 }
 
 function enforceAbLoop() {
+  if (USE_NATIVE_AUDIO) return;
   if (state.loopA !== null && state.loopB !== null && audioEl.currentTime >= state.loopB) {
     audioEl.currentTime = state.loopA;
   }
@@ -1815,13 +2246,15 @@ function setSeekProgress(pct) {
 }
 
 function updateSeekbarUI() {
-  if (!isFinite(audioEl.duration) || audioEl.duration <= 0) {
+  const dur = getAudioDuration();
+  const curSec = getAudioTime();
+  if (!isFinite(dur) || dur <= 0) {
     setSeekProgress(0);
     return;
   }
-  const pct = (audioEl.currentTime / audioEl.duration) * 100;
-  const cur = formatTime(audioEl.currentTime);
-  const tot = formatTime(audioEl.duration);
+  const pct = (curSec / dur) * 100;
+  const cur = formatTime(curSec);
+  const tot = formatTime(dur);
   setSeekProgress(pct);
   $("currentTime").textContent = cur;
   $("totalTime").textContent = tot;
@@ -1834,7 +2267,7 @@ function updateSeekbarUI() {
 // ===================== RENDER PLAYER & NOW PLAYING =====================
 function renderPlayer() {
   const song = getSongById(state.playingId);
-  const playing = Boolean(song && !audioEl.paused);
+  const playing = Boolean(song && !isAudioPaused());
 
   $("miniPlayer").style.display = song ? "block" : "none";
   if (song) {
@@ -1870,8 +2303,10 @@ function renderNowPlaying() {
   renderNowPlayingHeaderAndActions();
   if (!song) return;
 
+  const st = getSongStat(song.id);
+  const statSuffix = st.totalSeconds >= 60 ? ` • ${formatListenMinutes(st.totalSeconds)}` : "";
   $("npTitle").textContent = song.title || "Bez názvu";
-  $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album].filter(Boolean).join(" • ");
+  $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album].filter(Boolean).join(" • ") + statSuffix;
   $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
 
   const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${state.settings.lightweightMode ? 1 : 0}`;
@@ -1982,34 +2417,46 @@ function suspendAudioGraphSoon(immediate = false) {
   else suspendCtxTimer = setTimeout(run, 1500);
 }
 
+function syncFxControlsOnly() {
+  if (state.isBackground) return;
+  const st = Math.round(Number(state.pitchSemitones) || 0);
+  const label = `${st >= 0 ? "+" : ""}${st} st`;
+  $("pitchBar").value = st;
+  $("pitchValue").textContent = label;
+  $("fsPitchBar").value = st;
+  $("fsPitchVal").textContent = label;
+  const pct = Math.max(0, Math.min(100, Number(state.reverbPercent) || 0));
+  $("reverbBar").value = pct;
+  $("reverbValue").textContent = `${pct}%`;
+  $("fsReverbBar").value = pct;
+  $("fsReverbVal").textContent = `${pct}%`;
+  updateQuickFxBadge();
+}
+
 function applyPitchRate() {
   const st = Math.round(Number(state.pitchSemitones) || 0);
   state.pitchSemitones = st;
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeSetPitch(st); } catch {}
+    syncFxControlsOnly();
+    return;
+  }
   audioEl.preservesPitch = false;
   audioEl.mozPreservesPitch = false;
   audioEl.webkitPreservesPitch = false;
   audioEl.playbackRate = Math.pow(2, st / 12);
-  if (!state.isBackground) {
-    const label = `${st >= 0 ? "+" : ""}${st} st`;
-    $("pitchBar").value = st;
-    $("pitchValue").textContent = label;
-    $("fsPitchBar").value = st;
-    $("fsPitchVal").textContent = label;
-    updateQuickFxBadge();
-  }
+  syncFxControlsOnly();
 }
 
 function applyReverb() {
-  // Reverb works in BOTH normal and Lightweight mode, and disconnects ConvolverNode at 0% to save battery!
   const pct = Math.max(0, Math.min(100, Number(state.reverbPercent) || 0));
   state.reverbPercent = pct;
-  if (!state.isBackground) {
-    $("reverbBar").value = pct;
-    $("reverbValue").textContent = `${pct}%`;
-    $("fsReverbBar").value = pct;
-    $("fsReverbVal").textContent = `${pct}%`;
-    updateQuickFxBadge();
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeSetReverb(pct); } catch {}
+    syncFxControlsOnly();
+    return;
   }
+  syncFxControlsOnly();
   updateAudioGraphRouting();
   if (dryGain && wetGain && audioCtx && pct > 0) {
     const wet = (pct / 100) * 0.85;
@@ -2027,22 +2474,26 @@ function updateQuickFxBadge() {
 }
 
 function setPitch(val) {
-  state.pitchSemitones = Number(val) || 0;
+  const next = Number(val) || 0;
+  if (next === 0 && state.pitchSemitones !== 0) triggerHaptic("medium");
+  state.pitchSemitones = next;
   applyPitchRate();
-  if (state.playingId) notifyAndroidPlayback(!audioEl.paused);
+  if (state.playingId) notifyAndroidPlayback(!isAudioPaused());
   if (state.settings.rememberAudioFx) { state.settings.lastPitch = state.pitchSemitones; saveSettings(); }
 }
 
 function setReverb(val) {
-  state.reverbPercent = Number(val) || 0;
-  if (state.reverbPercent > 0) ensureAudioGraph(true);
+  const next = Number(val) || 0;
+  if (next === 0 && state.reverbPercent !== 0) triggerHaptic("medium");
+  state.reverbPercent = next;
+  if (!USE_NATIVE_AUDIO && state.reverbPercent > 0) ensureAudioGraph(true);
   applyReverb();
   if (state.settings.rememberAudioFx) { state.settings.lastReverb = state.reverbPercent; saveSettings(); }
 }
 
 function syncVolumeUI(shownVol) {
   const pct = Math.round(shownVol * 100);
-  const muted = audioEl.muted || pct === 0;
+  const muted = (USE_NATIVE_AUDIO ? nativeAudio.muted : audioEl.muted) || pct === 0;
   $("volumeBar").value = shownVol;
   $("volumeLabel").textContent = `${pct}%`;
   $("fsVolumeBar").value = shownVol;
@@ -2072,9 +2523,9 @@ function clearVisualizers() {
   });
 }
 
-function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25) {
+function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25, nowTs = 0) {
   const c = $(id);
-  if (!c || !freqData) return;
+  if (!c) return;
   const w = c.clientWidth, h = c.clientHeight;
   if (!w || !h) return;
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; vizGradCache.delete(id); }
@@ -2092,21 +2543,35 @@ function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25) {
   ctx.fillStyle = gEntry.grad;
   const bars = 28;
   const bw = w / bars;
-  const maxBin = freqData.length * 0.72;
   const barW = Math.max(2, bw - 4);
-  for (let i = 0; i < bars; i++) {
-    const val = freqData[Math.min(freqData.length - 1, Math.floor((i / bars) * maxBin))] / 255;
-    const bh = Math.max(2, val * h * 0.42);
-    ctx.fillRect(i * bw + 2, h - bh, barW, bh);
+  if (freqData && !USE_NATIVE_AUDIO) {
+    const maxBin = freqData.length * 0.72;
+    for (let i = 0; i < bars; i++) {
+      const val = freqData[Math.min(freqData.length - 1, Math.floor((i / bars) * maxBin))] / 255;
+      const bh = Math.max(2, val * h * 0.42);
+      ctx.fillRect(i * bw + 2, h - bh, barW, bh);
+    }
+  } else {
+    // Ultra-lightweight Pulse wave visualizer for native ExoPlayer (zero Web Audio CPU / zero mic permission!)
+    const t = (nowTs || performance.now()) * 0.0028;
+    const beat = 0.58 + 0.42 * Math.sin(t * 2.1);
+    for (let i = 0; i < bars; i++) {
+      const nx = i / (bars - 1);
+      const env = Math.sin(nx * Math.PI);
+      const wave = 0.5 + 0.3 * Math.sin(t * 1.9 + i * 0.55) + 0.2 * Math.cos(t * 3.1 - i * 0.38);
+      const val = Math.max(0.06, Math.min(1, env * wave * beat));
+      const bh = Math.max(3, val * h * 0.36);
+      ctx.fillRect(i * bw + 2, h - bh, barW, bh);
+    }
   }
 }
 
 function needsAnimationLoop() {
-  if (state.settings.lightweightMode || state.isBackground || document.hidden || audioEl.paused) return false;
+  if (state.settings.lightweightMode || state.isBackground || document.hidden || isAudioPaused()) return false;
   const mode = state.settings.visualizerMode || "background";
   const lyricsVisible = state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics");
-  const hasAb = state.loopA !== null && state.loopB !== null;
-  if (lyricsVisible || hasAb) return true;
+  const hasAb = !USE_NATIVE_AUDIO && state.loopA !== null && state.loopB !== null;
+  if ((!USE_NATIVE_AUDIO && lyricsVisible) || hasAb) return true;
   if (mode === "off") return false;
   if (state.npOpen && (mode === "player" || mode === "both")) return true;
   if (!state.npOpen && (mode === "background" || mode === "both")) return true;
@@ -2122,19 +2587,19 @@ function startAnimationLoop() {
       return;
     }
     enforceAbLoop();
-    if (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics")) {
+    if (!USE_NATIVE_AUDIO && (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics"))) {
       updateActiveLyric(true);
     }
     const mode = state.settings.visualizerMode || "background";
-    if (mode !== "off" && analyserNode && freqData && now - lastVizDrawTs >= 32) {
+    if (mode !== "off" && now - lastVizDrawTs >= 32) {
       lastVizDrawTs = now;
-      analyserNode.getByteFrequencyData(freqData);
+      if (!USE_NATIVE_AUDIO && analyserNode && freqData) analyserNode.getByteFrequencyData(freqData);
       if (state.fsLyricsOpen) {
-        drawBarsToCanvas("fsVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.34);
+        drawBarsToCanvas("fsVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.34, now);
       } else if (state.npOpen && (mode === "player" || mode === "both")) {
-        drawBarsToCanvas("npVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.3);
+        drawBarsToCanvas("npVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.3, now);
       } else if (!state.npOpen && (mode === "background" || mode === "both")) {
-        drawBarsToCanvas("bgVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.24);
+        drawBarsToCanvas("bgVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.24, now);
       }
     }
     rafId = requestAnimationFrame(tick);
@@ -2388,7 +2853,7 @@ function updateMediaSession(songOverride = null) {
   navigator.mediaSession.metadata = new MediaMetadata({
     title: song.title || "Bez názvu",
     artist: song.artist || "Neznámý interpret",
-    album: song.album || "Song App",
+    album: song.album || "Pulse",
     artwork,
   });
   navigator.mediaSession.playbackState = audioEl.paused ? "paused" : "playing";
@@ -2404,11 +2869,17 @@ function updateMediaSession(songOverride = null) {
 function openSongActionSheet(songId, fromPlaylist = false) {
   const song = getSongById(songId);
   if (!song) return;
+  triggerHaptic("light");
+  const st = getSongStat(songId);
+  const statLine = st.playCount > 0 || st.totalSeconds > 0
+    ? `<div style="font-size:0.72rem;color:var(--accent2-text);margin-top:3px;">Poslechnuto: ${formatListenMinutes(st.totalSeconds)} • ${st.playCount}×</div>`
+    : "";
   $("actionSheetHeader").innerHTML = `
     <div class="row-cover" style="width:44px;height:44px;">${renderCoverHtml(song, 20)}</div>
     <div style="min-width:0;flex:1;">
       <div class="card-title ellipsis">${escapeHtml(song.title || "Bez názvu")}</div>
       <div class="card-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")}</div>
+      ${statLine}
     </div>`;
   $("actionSheetList").innerHTML = `
     <button type="button" class="action-item" data-act="play">${ICONS.play(17)}<span>Přehrát</span></button>
@@ -2506,6 +2977,7 @@ function openAddModal() {
   $("coverPreviewBox").innerHTML = ICONS.image(20);
   $("clearCoverBtn").style.display = "none";
   $("songModal").classList.add("open");
+  refreshClipboardUrlPill("pasteClipboardSongBtn", "importUrlInput");
 }
 
 function openEditModal(id) {
@@ -2640,6 +3112,7 @@ async function saveSong(e) {
     if (idx >= 0) state.songs[idx] = saved;
     else state.songs.unshift(saved);
     rebuildSongIndex();
+    if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
 
     state.stagingToken = null;
     closeSongModal();
@@ -2673,7 +3146,13 @@ async function deleteSongById(id) {
       if (Array.isArray(state.shuffleBags[k])) state.shuffleBags[k] = state.shuffleBags[k].filter((x) => x !== id);
     }
     persistShuffleState(true);
-    if (state.playingId === id) {
+    if (USE_NATIVE_AUDIO) {
+      try { window.AndroidApp.nativeOnSongDeleted(id); } catch {}
+      if (state.playingId === id) {
+        state.playingId = null;
+        closeNowPlaying();
+      }
+    } else if (state.playingId === id) {
       audioEl.pause();
       audioEl.removeAttribute("src");
       state.playingId = null;
@@ -2710,7 +3189,7 @@ async function findLyricsForSong(songId) {
     const res = await fetch("/api/find-lyrics", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: song.title, artist: song.artist || "", album: song.album || "", duration: state.playingId === song.id && isFinite(audioEl.duration) ? Math.round(audioEl.duration) : 0 }),
+      body: JSON.stringify({ title: song.title, artist: song.artist || "", album: song.album || "", duration: state.playingId === song.id && getAudioDuration() > 0 ? Math.round(getAudioDuration()) : 0 }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Lyrics nebyly nalezeny.");
@@ -2761,6 +3240,7 @@ async function savePlaylist(e) {
     if (idx >= 0) state.playlists[idx] = saved;
     else state.playlists.unshift(saved);
     $("playlistModal").classList.remove("open");
+    if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
     renderPlaylists();
     showToast(state.editingPlaylistId ? "Playlist přejmenován" : "Playlist vytvořen");
   } catch { showToast("Nepodařilo se uložit playlist.", true); }
@@ -2804,6 +3284,7 @@ async function toggleSongInPlaylist(plId, songId, include) {
     const updated = await res.json();
     const idx = state.playlists.findIndex((p) => p.id === updated.id);
     if (idx >= 0) state.playlists[idx] = updated;
+    if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
     renderPlaylists();
     renderAddToPlaylistChecklist();
   } catch { showToast("Nepodařilo se upravit playlist.", true); }
@@ -2827,6 +3308,7 @@ async function moveSongInPlaylist(plId, songId, dir) {
       const updated = await res.json();
       const pi = state.playlists.findIndex((p) => p.id === updated.id);
       if (pi >= 0) state.playlists[pi] = updated;
+      if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
       renderPlaylists();
     }
   } catch {}
@@ -2903,22 +3385,27 @@ function applyLyricsFontSize() {
   document.body.classList.toggle("lyrics-lg", sz === "lg");
 }
 
+function applyAmoledBlack() {
+  document.body.classList.toggle("amoled-black", Boolean(state.settings.amoledBlack));
+}
+
 function applyLightweightMode() {
   const lw = Boolean(state.settings.lightweightMode);
   document.body.classList.toggle("lightweight", lw);
+  if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeSetLightweight(lw); } catch {} }
   // IMPORTANT: Reverb stays 100% enabled and active in Lightweight mode!
 
   if (lw) {
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     clearVisualizers();
     ["bgVisualizerCanvas", "npVisualizerCanvas", "fsVisualizerCanvas"].forEach(releaseCanvas);
-    updateAudioGraphRouting();
+    if (!USE_NATIVE_AUDIO) updateAudioGraphRouting();
     resetDefaultAccent();
     state.translationCache = {};
   } else {
     applyDynamicColor(getSongById(state.playingId || state.selectedId));
-    if (!audioEl.paused && !state.isBackground) {
-      ensureAudioGraph();
+    if (!isAudioPaused() && !state.isBackground) {
+      if (!USE_NATIVE_AUDIO) ensureAudioGraph();
       startAnimationLoop();
     }
   }
@@ -2933,12 +3420,16 @@ function applyLightweightMode() {
 function syncSettingsControls() {
   const s = state.settings;
   $("setLightweightMode").checked = Boolean(s.lightweightMode);
+  $("setAmoledBlack").checked = Boolean(s.amoledBlack);
   $("setThemeModeLabel").textContent = optionLabel("themeMode", s.themeMode || "color-dynamic-dark");
   $("setVisualizerModeLabel").textContent = optionLabel("visualizerMode", s.visualizerMode || "background");
   $("setLyricsFontSizeLabel").textContent = optionLabel("lyricsFontSize", s.lyricsFontSize || "md");
   $("setDefaultVolume").value = Number(s.defaultVolume ?? 40);
   $("setDefaultVolLabel").textContent = `${Number(s.defaultVolume ?? 40)}%`;
   $("setSkipSecondsLabel").textContent = optionLabel("skipSeconds", String(Number(s.skipSeconds || 5)));
+  $("setPauseOnDisconnect").checked = s.pauseOnDisconnect !== false;
+  $("setHapticFeedback").checked = s.hapticFeedback !== false;
+  $("setClipboardUrlPrompt").checked = Boolean(s.clipboardUrlPrompt);
   $("setMediaSession").checked = Boolean(s.mediaSession);
   $("setRememberVolume").checked = Boolean(s.rememberVolume);
   $("setRememberAudioFx").checked = Boolean(s.rememberAudioFx);
@@ -2957,8 +3448,18 @@ function syncSettingsControls() {
 function applyInitialSettings() {
   const s = state.settings;
   const vol = Math.max(0, Math.min(100, Number((s.rememberVolume ? s.lastVolume : s.defaultVolume) ?? 40))) / 100;
-  audioEl.volume = vol;
-  audioEl.muted = vol === 0;
+  if (USE_NATIVE_AUDIO) {
+    nativeAudio.volume = vol;
+    nativeAudio.muted = vol === 0;
+    try {
+      window.AndroidApp.nativeSetVolume(vol);
+      window.AndroidApp.nativeSetPauseOnDisconnect(s.pauseOnDisconnect !== false);
+      window.AndroidApp.nativeSetSortBy(s.sortBy || "newest");
+    } catch {}
+  } else {
+    audioEl.volume = vol;
+    audioEl.muted = vol === 0;
+  }
   syncVolumeUI(vol);
 
   state.pitchSemitones = s.rememberAudioFx ? Number(s.lastPitch || 0) : 0;
@@ -2968,6 +3469,13 @@ function applyInitialSettings() {
 
   state.shuffle = s.rememberPlaybackModes ? Boolean(s.lastShuffle) : false;
   state.repeatMode = s.rememberPlaybackModes && ["off", "all", "one"].includes(s.lastRepeat) ? s.lastRepeat : "off";
+  if (USE_NATIVE_AUDIO) {
+    try {
+      window.AndroidApp.nativeSetShuffle(state.shuffle);
+      window.AndroidApp.nativeSetRepeat(state.repeatMode);
+    } catch {}
+  }
+  applyAmoledBlack();
   applyLyricsFontSize();
   syncSettingsControls();
   applyLightweightMode();
@@ -2980,7 +3488,7 @@ function persistPlaybackPosition(force = false) {
   if (!force && now - lastSavedPosTs < 15000) return;
   lastSavedPosTs = now;
   state.settings.lastSongId = state.playingId;
-  state.settings.lastSongTime = Math.floor(audioEl.currentTime || 0);
+  state.settings.lastSongTime = Math.floor(getAudioTime() || 0);
   try { localStorage.setItem("songapp_mobile_settings", JSON.stringify(state.settings)); } catch {}
   if (force) saveSettings(true);
 }
@@ -2989,14 +3497,18 @@ function persistPlaybackPosition(force = false) {
 async function loadAppData() {
   const localRaw = loadRawLocalSettings();
   try {
-    const [songsRes, plRes, setRes] = await Promise.all([
+    const [songsRes, plRes, setRes, statsRes] = await Promise.all([
       fetch("/api/songs"),
       fetch("/api/playlists").catch(() => null),
       fetch("/api/settings").catch(() => null),
+      fetch("/api/stats").catch(() => null),
     ]);
     if (!songsRes.ok) throw new Error();
     state.songs = await songsRes.json();
     state.playlists = plRes && plRes.ok ? await plRes.json() : [];
+    if (statsRes && statsRes.ok) {
+      try { state.stats = (await statsRes.json()) || {}; } catch {}
+    }
     state.serverAvailable = true;
     $("offlineBanner").style.display = "none";
 
@@ -3028,24 +3540,45 @@ async function loadAppData() {
   rebuildSongIndex();
   restoreShuffleState();
   applyInitialSettings();
+  updateSettingsStatsPreview();
   renderAllSongLists();
   loadNetworkInfo();
 
-  // Restore last song and position if enabled
-  if (state.settings.rememberPlaybackState && state.settings.lastSongId) {
+  let nativeAlreadyLoaded = false;
+  if (USE_NATIVE_AUDIO) {
+    try {
+      window.AndroidApp.nativeReloadLibrary();
+      const raw = window.AndroidApp.nativeGetStateJson();
+      if (raw && raw.startsWith("{")) {
+        const st = JSON.parse(raw);
+        if (st && st.playingId) {
+          nativeAlreadyLoaded = true;
+          window.onNativePlayerState(st);
+        }
+      }
+    } catch {}
+  }
+
+  // Restore last song and position if enabled (and ExoPlayer isn't already playing something)
+  if (!nativeAlreadyLoaded && state.settings.rememberPlaybackState && state.settings.lastSongId) {
     const last = getSongById(state.settings.lastSongId);
     if (last && last.audioFile) {
       state.playingId = last.id;
       state.selectedId = last.id;
-      recordShuffleHistory(last.id);
-      audioEl.src = last.audioFile;
-      audioEl.addEventListener("loadedmetadata", () => {
-        const t = Number(state.settings.lastSongTime || 0);
-        if (t > 0 && isFinite(audioEl.duration) && t < audioEl.duration - 1) {
-          audioEl.currentTime = t;
-        }
-        updateSeekbarUI();
-      }, { once: true });
+      if (USE_NATIVE_AUDIO) {
+        const seekMs = Math.max(0, Math.round(Number(state.settings.lastSongTime || 0) * 1000));
+        try { window.AndroidApp.nativeLoadSongPaused(last.id, seekMs, ""); } catch {}
+      } else {
+        recordShuffleHistory(last.id);
+        audioEl.src = last.audioFile;
+        audioEl.addEventListener("loadedmetadata", () => {
+          const t = Number(state.settings.lastSongTime || 0);
+          if (t > 0 && isFinite(audioEl.duration) && t < audioEl.duration - 1) {
+            audioEl.currentTime = t;
+          }
+          updateSeekbarUI();
+        }, { once: true });
+      }
       applyDynamicColor(last);
       renderPlayer();
       renderNowPlaying();
@@ -3134,6 +3667,7 @@ async function loadAppData() {
       const velocity = currentDy / dt;
       sheet.classList.remove("dragging");
       if (currentDy > 110 || (currentDy > 48 && velocity > 0.55)) {
+        triggerHaptic("light");
         closeNowPlaying();
       } else {
         sheet.style.transform = "";
@@ -3145,8 +3679,10 @@ async function loadAppData() {
       if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
         const curIdx = tabOrder.indexOf(state.npTab);
         if (dx < 0 && curIdx < tabOrder.length - 1) {
+          triggerHaptic("light");
           setNpTab(tabOrder[curIdx + 1]);
         } else if (dx > 0 && curIdx > 0) {
+          triggerHaptic("light");
           setNpTab(tabOrder[curIdx - 1]);
         }
       }
@@ -3184,6 +3720,7 @@ on("mainMenuList", "click", (e) => {
   closeMainMenu();
   if (act === "add-song") openAddModal();
   if (act === "import-playlist") openPlaylistImportSheet();
+  if (act === "stats") openStatsSheet();
   if (act === "toggle-view") toggleLibraryViewMode();
   if (act === "shuffle-all") shuffleAllSongs();
   if (act === "patch-notes") openPatchNotes();
@@ -3192,6 +3729,7 @@ on("mainMenuList", "click", (e) => {
 
 function toggleLibraryViewMode() {
   state.settings.viewMode = (state.settings.viewMode || "grid") === "grid" ? "list" : "grid";
+  triggerHaptic("light");
   saveSettings(true);
   renderLibrary();
 }
@@ -3199,6 +3737,13 @@ function toggleLibraryViewMode() {
 function shuffleAllSongs() {
   state.playQueuePlaylistId = null;
   state.shuffle = true;
+  triggerHaptic("medium");
+  if (USE_NATIVE_AUDIO) {
+    try {
+      window.AndroidApp.nativeSetQueuePlaylist("");
+      window.AndroidApp.nativeSetShuffle(true);
+    } catch {}
+  }
   if (state.settings.rememberPlaybackModes) { state.settings.lastShuffle = true; saveSettings(true); }
   playAdjacent(1);
   openNowPlaying("player");
@@ -3208,11 +3753,38 @@ on("viewToggleBtn", "click", toggleLibraryViewMode);
 on("addSongBtn", "click", openAddModal);
 on("shuffleAllBtn", "click", shuffleAllSongs);
 
+on("libraryModeChips", "click", (e) => {
+  const chip = e.target.closest("[data-lib-mode]");
+  if (!chip) return;
+  const mode = chip.dataset.libMode || "all";
+  if (state.libraryMode === mode) return;
+  state.libraryMode = mode;
+  $("libraryModeChips").querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === chip));
+  triggerHaptic("light");
+  renderLibrary();
+});
+
+// Stats Sheet
+on("openStatsBtn", "click", openStatsSheet);
+on("closeStatsBtn", "click", closeStatsSheet);
+on("statsSheet", "click", (e) => { if (e.target === $("statsSheet")) closeStatsSheet(); });
+on("statsBody", "click", (e) => {
+  const row = e.target.closest("[data-stats-play]");
+  if (!row) return;
+  const id = row.dataset.statsPlay;
+  closeStatsSheet();
+  togglePlaySong(id, null);
+  openNowPlaying("player");
+});
+
 // Custom In-App Select Triggers
 on("sortTrigger", "click", () => {
   openCustomSelect("Řazení písniček", SELECT_OPTIONS.sortBy, state.settings.sortBy || "newest", (val) => {
     state.settings.sortBy = val;
     $("sortTriggerLabel").textContent = optionLabel("sortBy", val);
+    if (USE_NATIVE_AUDIO) {
+      try { window.AndroidApp.nativeSetSortBy(val); } catch {}
+    }
     saveSettings(true);
     renderAllSongLists();
   });
@@ -3250,9 +3822,11 @@ on("setVisualizerModeTrigger", "click", () => {
     state.settings.visualizerMode = val;
     $("setVisualizerModeLabel").textContent = optionLabel("visualizerMode", val);
     clearVisualizers();
-    if (!audioEl.paused && val !== "off") ensureAudioGraph();
-    else updateAudioGraphRouting();
-    if (!audioEl.paused) startAnimationLoop();
+    if (!USE_NATIVE_AUDIO) {
+      if (!audioEl.paused && val !== "off") ensureAudioGraph();
+      else updateAudioGraphRouting();
+    }
+    if (!isAudioPaused()) startAnimationLoop();
     saveSettings(true);
   });
 });
@@ -3337,6 +3911,13 @@ on("playPlaylistBtn", "click", () => {
 on("shufflePlaylistBtn", "click", () => {
   state.playQueuePlaylistId = state.activePlaylistId;
   state.shuffle = true;
+  triggerHaptic("medium");
+  if (USE_NATIVE_AUDIO) {
+    try {
+      window.AndroidApp.nativeSetQueuePlaylist(state.activePlaylistId || "");
+      window.AndroidApp.nativeSetShuffle(true);
+    } catch {}
+  }
   playAdjacent(1);
   openNowPlaying("player");
 });
@@ -3378,24 +3959,47 @@ on("patchNotesSheet", "click", (e) => { if (e.target === $("patchNotesSheet")) $
 
 // Mini-player & Now Playing Sheet
 on("miniPlayerTap", "click", (e) => { if (!e.target.closest(".mini-controls")) openNowPlaying(); });
-on("miniPlayBtn", "click", () => { if (state.playingId) { ensureAudioGraph(); audioEl.paused ? audioEl.play().catch(() => {}) : audioEl.pause(); } });
-on("miniNextBtn", "click", () => playAdjacent(1));
+on("miniPlayBtn", "click", () => {
+  if (!state.playingId) return;
+  triggerHaptic("medium");
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeTogglePlayPause(); } catch {}
+    return;
+  }
+  ensureAudioGraph();
+  audioEl.paused ? audioEl.play().catch(() => {}) : audioEl.pause();
+});
+on("miniNextBtn", "click", () => { triggerHaptic("light"); playAdjacent(1); });
 ["closeNpBtn", "npGrabHandle"].forEach((id) => on(id, "click", closeNowPlaying));
 on("npMoreBtn", "click", () => { const id = state.playingId || state.selectedId; if (id) openSongActionSheet(id, false); });
 on("npAddPlBtn", "click", () => { const id = state.playingId || state.selectedId; if (id) openAddToPlaylistModal(id); });
-on("npTabs", "click", (e) => { const b = e.target.closest("[data-np-tab]"); if (b) setNpTab(b.dataset.npTab); });
+on("npTabs", "click", (e) => { const b = e.target.closest("[data-np-tab]"); if (b) { triggerHaptic("light"); setNpTab(b.dataset.npTab); } });
 on("npQuickFxBtn", "click", () => setNpTab("fx"));
 on("queuePill", "click", () => setNpTab("fx"));
 ["openFsLyricsBtn", "npFsLyricsBtn2"].forEach((id) => on(id, "click", openFsLyrics));
 on("exitFsLyricsBtn", "click", closeFsLyrics);
 
 // Transport, FX, Seek, Volume
-["playPauseBtn", "fsPlayPauseBtn"].forEach((id) => on(id, "click", () => { if (state.playingId) { ensureAudioGraph(); audioEl.paused ? audioEl.play().catch(() => {}) : audioEl.pause(); } }));
-["prevBtn", "fsPrevBtn"].forEach((id) => on(id, "click", () => playAdjacent(-1)));
-["nextBtn", "fsNextBtn"].forEach((id) => on(id, "click", () => playAdjacent(1)));
+["playPauseBtn", "fsPlayPauseBtn"].forEach((id) => on(id, "click", () => {
+  if (!state.playingId) return;
+  triggerHaptic("medium");
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeTogglePlayPause(); } catch {}
+    return;
+  }
+  ensureAudioGraph();
+  audioEl.paused ? audioEl.play().catch(() => {}) : audioEl.pause();
+}));
+["prevBtn", "fsPrevBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); playAdjacent(-1); }));
+["nextBtn", "fsNextBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); playAdjacent(1); }));
 on("shuffleBtn", "click", () => {
   state.shuffle = !state.shuffle;
-  if (state.shuffle) ensureCurrentInShuffleHistory();
+  triggerHaptic("light");
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeSetShuffle(state.shuffle); } catch {}
+  } else if (state.shuffle) {
+    ensureCurrentInShuffleHistory();
+  }
   if (state.settings.rememberPlaybackModes) { state.settings.lastShuffle = state.shuffle; saveSettings(true); }
   renderPlayer();
   showToast(state.shuffle ? "Shuffle zapnut (100 % cyklus bez opakování)" : "Shuffle vypnut");
@@ -3403,6 +4007,10 @@ on("shuffleBtn", "click", () => {
 on("repeatBtn", "click", () => {
   const order = ["off", "all", "one"];
   state.repeatMode = order[(order.indexOf(state.repeatMode) + 1) % 3];
+  triggerHaptic("light");
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeSetRepeat(state.repeatMode); } catch {}
+  }
   if (state.settings.rememberPlaybackModes) { state.settings.lastRepeat = state.repeatMode; saveSettings(true); }
   renderPlayer();
   showToast({ off: "Opakování vypnuto", all: "Opakování seznamu", one: "Opakování 1 písničky" }[state.repeatMode]);
@@ -3411,31 +4019,98 @@ on("repeatBtn", "click", () => {
 ["seekBar", "fsSeekBar"].forEach((id) => on(id, "input", (e) => {
   const pct = Number(e.target.value);
   setSeekProgress(pct);
-  if (isFinite(audioEl.duration) && audioEl.duration > 0) {
-    audioEl.currentTime = (pct / 100) * audioEl.duration;
-    $("currentTime").textContent = formatTime(audioEl.currentTime);
-    if (state.fsLyricsOpen) $("fsCurTime").textContent = formatTime(audioEl.currentTime);
+  const dur = getAudioDuration();
+  if (dur > 0) {
+    const targetSec = (pct / 100) * dur;
+    if (USE_NATIVE_AUDIO) {
+      nativeAudio.currentTime = targetSec;
+      try { window.AndroidApp.nativeSeekTo(Math.round(targetSec * 1000)); } catch {}
+    } else {
+      audioEl.currentTime = targetSec;
+    }
+    $("currentTime").textContent = formatTime(targetSec);
+    if (state.fsLyricsOpen) $("fsCurTime").textContent = formatTime(targetSec);
+    updateActiveLyric(true);
   }
 }));
 ["pitchBar", "fsPitchBar"].forEach((id) => on(id, "input", (e) => setPitch(e.target.value)));
-["pitchResetBtn", "fsPitchResetBtn"].forEach((id) => on(id, "click", () => setPitch(0)));
+["pitchResetBtn", "fsPitchResetBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); setPitch(0); }));
 ["reverbBar", "fsReverbBar"].forEach((id) => on(id, "input", (e) => setReverb(e.target.value)));
-["reverbResetBtn", "fsReverbResetBtn"].forEach((id) => on(id, "click", () => setReverb(0)));
+["reverbResetBtn", "fsReverbResetBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); setReverb(0); }));
 ["volumeBar", "fsVolumeBar"].forEach((id) => on(id, "input", (e) => {
-  audioEl.volume = Number(e.target.value);
-  audioEl.muted = audioEl.volume === 0;
-  syncVolumeUI(audioEl.volume);
-  if (state.settings.rememberVolume) { state.settings.lastVolume = Math.round(audioEl.volume * 100); saveSettings(); }
+  const v = Math.max(0, Math.min(1, Number(e.target.value)));
+  if (USE_NATIVE_AUDIO) {
+    nativeAudio.volume = v;
+    nativeAudio.muted = v === 0;
+    try { window.AndroidApp.nativeSetVolume(v); } catch {}
+  } else {
+    audioEl.volume = v;
+    audioEl.muted = v === 0;
+  }
+  syncVolumeUI(v);
+  if (state.settings.rememberVolume) { state.settings.lastVolume = Math.round(v * 100); saveSettings(); }
 }));
-["muteBtn", "fsMuteBtn"].forEach((id) => on(id, "click", () => { audioEl.muted = !audioEl.muted; syncVolumeUI(audioEl.muted ? 0 : audioEl.volume); }));
-on("clearQueueBtn", "click", () => { state.upNextQueue = []; renderQueuePill(); renderUpNextList(); showToast("Fronta vyčištěna"); });
+["muteBtn", "fsMuteBtn"].forEach((id) => on(id, "click", () => {
+  triggerHaptic("light");
+  if (USE_NATIVE_AUDIO) {
+    nativeAudio.muted = !nativeAudio.muted;
+    try { window.AndroidApp.nativeSetMuted(nativeAudio.muted); } catch {}
+    syncVolumeUI(nativeAudio.muted ? 0 : nativeAudio.volume);
+  } else {
+    audioEl.muted = !audioEl.muted;
+    syncVolumeUI(audioEl.muted ? 0 : audioEl.volume);
+  }
+}));
+on("clearQueueBtn", "click", () => {
+  state.upNextQueue = [];
+  triggerHaptic("light");
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeClearUpNext(); } catch {}
+  }
+  renderQueuePill();
+  renderUpNextList();
+  showToast("Fronta vyčištěna");
+});
 on("upNextList", "click", (e) => {
   const rm = e.target.closest("[data-remove-q]");
-  if (rm) { state.upNextQueue.splice(Number(rm.dataset.removeQ), 1); renderQueuePill(); renderUpNextList(); }
+  if (!rm) return;
+  const idx = Number(rm.dataset.removeQ);
+  state.upNextQueue.splice(idx, 1);
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativeRemoveUpNextAt(idx); } catch {}
+  }
+  renderQueuePill();
+  renderUpNextList();
 });
 
-// Lyrics & Translate & Sync
+// Lyrics & Translate & Sync & Share/Copy
 on("npFindLyricsBtn", "click", () => { const id = state.playingId || state.selectedId; if (id) findLyricsForSong(id); });
+["shareLyricsBtn", "fsShareLyricsBtn"].forEach((id) => on(id, "click", () => openLyricActionSheet(null)));
+on("closeLyricActionBtn", "click", closeLyricActionSheet);
+on("lyricActionSheet", "click", (e) => { if (e.target === $("lyricActionSheet")) closeLyricActionSheet(); });
+on("lyricActionList", "click", async (e) => {
+  const btn = e.target.closest("[data-lact]");
+  if (!btn || !activeLyricSheetCtx) return;
+  const act = btn.dataset.lact;
+  const ctx = activeLyricSheetCtx;
+  closeLyricActionSheet();
+
+  if (act === "share-line") {
+    const shareBody = `„${ctx.displayLine}“${ctx.subLine ? `\n${ctx.subLine}` : ""}\n— ${ctx.songLabel}`;
+    await shareTextSmart(shareBody, ctx.songLabel);
+  } else if (act === "copy-line") {
+    const text = ctx.subLine ? `${ctx.displayLine}\n${ctx.subLine}` : ctx.displayLine;
+    const ok = await copyTextSmart(text);
+    showToast(ok ? "Řádek zkopírován do schránky" : "Nepodařilo se zkopírovat", !ok);
+  } else if (act === "copy-all") {
+    const fullText = (ctx.parsed?.lines || []).map((l) => l.text).join("\n").trim();
+    const ok = await copyTextSmart(`${ctx.songLabel}\n\n${fullText}`);
+    showToast(ok ? "Celý text zkopírován do schránky" : "Nepodařilo se zkopírovat", !ok);
+  } else if (act === "seek-line" && ctx.idx >= 0) {
+    seekToLyricIndex(ctx.idx);
+  }
+});
+
 [["syncLyricsBtn", startSyncMode], ["syncStampBtn", stampNextSyncLine], ["syncUndoBtn", undoSyncLine], ["syncSaveBtn", saveSyncMode], ["syncCancelBtn", cancelSyncMode], ["translateBtn", translateCurrentLyrics]].forEach(([id, fn]) => on(id, "click", fn));
 onEnter("customLangInput", translateCurrentLyrics);
 on("translateModes", "click", (e) => {
@@ -3452,20 +4127,79 @@ function seekToLyricIndex(idx) {
   if (!song || !song.audioFile || !state.parsedLyrics) return;
   const line = state.parsedLyrics.lines[idx];
   let targetTime = null;
+  const dur = getAudioDuration();
   if (state.parsedLyrics.mode === "lrc" && line && line.time !== null) targetTime = line.time;
-  else if (isFinite(audioEl.duration) && audioEl.duration > 0) {
-    const auto = computeAutoTimes(state.parsedLyrics.lines, audioEl.duration);
+  else if (dur > 0) {
+    const auto = computeAutoTimes(state.parsedLyrics.lines, dur);
     if (auto && auto[idx] !== undefined) targetTime = auto[idx];
   }
   if (targetTime !== null) {
-    audioEl.currentTime = targetTime;
-    if (audioEl.paused) audioEl.play().catch(() => {});
+    triggerHaptic("light");
+    if (USE_NATIVE_AUDIO) {
+      nativeAudio.currentTime = targetTime;
+      try {
+        window.AndroidApp.nativeSeekTo(Math.round(targetTime * 1000));
+        if (isAudioPaused()) window.AndroidApp.nativePlay();
+      } catch {}
+    } else {
+      audioEl.currentTime = targetTime;
+      if (audioEl.paused) audioEl.play().catch(() => {});
+    }
     updateSeekbarUI();
     updateActiveLyric(true);
   }
 }
 
+function attachLyricLongPress(containerId, selector, idxAttr) {
+  const container = $(containerId);
+  if (!container) return;
+  let timer = null;
+  let startX = 0;
+  let startY = 0;
+  let firedAt = 0;
+
+  container.addEventListener("touchstart", (e) => {
+    if (state.syncMode || e.touches.length !== 1) return;
+    const target = e.target.closest(selector);
+    if (!target) return;
+    const idx = Number(target.dataset[idxAttr]);
+    if (!Number.isFinite(idx)) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      firedAt = Date.now();
+      openLyricActionSheet(idx);
+    }, 420);
+  }, { passive: true });
+
+  container.addEventListener("touchmove", (e) => {
+    if (!timer || !e.touches.length) return;
+    if (Math.hypot(e.touches[0].clientX - startX, e.touches[0].clientY - startY) > 10) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }, { passive: true });
+
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  container.addEventListener("touchend", cancel, { passive: true });
+  container.addEventListener("touchcancel", cancel, { passive: true });
+  container.addEventListener("contextmenu", (e) => {
+    const target = e.target.closest(selector);
+    if (!target || state.syncMode) return;
+    e.preventDefault();
+    const idx = Number(target.dataset[idxAttr]);
+    if (Number.isFinite(idx)) openLyricActionSheet(idx);
+  });
+
+  container._wasLongPress = () => Date.now() - firedAt < 450;
+}
+
+attachLyricLongPress("detailLyrics", ".lyric-line", "lyricIdx");
+attachLyricLongPress("fsLyricsContent", ".fs-lyric-line[data-fs-idx]", "fsIdx");
+
 on("detailLyrics", "click", (e) => {
+  if ($("detailLyrics")._wasLongPress?.()) return;
   const el = e.target.closest(".lyric-line");
   if (!el) return;
   const idx = Number(el.dataset.lyricIdx);
@@ -3473,8 +4207,29 @@ on("detailLyrics", "click", (e) => {
   seekToLyricIndex(idx);
 });
 on("fsLyricsContent", "click", (e) => {
+  if ($("fsLyricsContent")._wasLongPress?.()) return;
   const el = e.target.closest(".fs-lyric-line[data-fs-idx]");
   if (el) seekToLyricIndex(Number(el.dataset.fsIdx));
+});
+
+// Opt-in Clipboard URL Paste Pills
+on("pasteClipboardSongBtn", "click", () => {
+  const btn = $("pasteClipboardSongBtn");
+  const url = btn?.dataset?.clipUrl || "";
+  if (!url) return;
+  $("importUrlInput").value = url;
+  btn.style.display = "none";
+  triggerHaptic("light");
+  $("importUrlInput").focus();
+});
+on("pasteClipboardPlBtn", "click", () => {
+  const btn = $("pasteClipboardPlBtn");
+  const url = btn?.dataset?.clipUrl || "";
+  if (!url) return;
+  $("plImportUrlInput").value = url;
+  btn.style.display = "none";
+  triggerHaptic("light");
+  $("plImportUrlInput").focus();
 });
 
 // Action Sheet & Modals
@@ -3585,7 +4340,34 @@ function bindSetting(id, key, { event = "change", parse = (el) => (el.type === "
 bindSetting("setLightweightMode", "lightweightMode", {
   onUpdate: (v) => {
     applyLightweightMode();
+    triggerHaptic("light");
     showToast(v ? "Lightweight režim zapnut" : "Lightweight režim vypnut");
+  },
+});
+bindSetting("setAmoledBlack", "amoledBlack", {
+  onUpdate: (v) => {
+    applyAmoledBlack();
+    triggerHaptic("light");
+    showToast(v ? "AMOLED Pure Black zapnut" : "AMOLED Pure Black vypnut");
+  },
+});
+bindSetting("setPauseOnDisconnect", "pauseOnDisconnect", {
+  onUpdate: (v) => {
+    if (USE_NATIVE_AUDIO) {
+      try { window.AndroidApp.nativeSetPauseOnDisconnect(Boolean(v)); } catch {}
+    }
+    triggerHaptic("light");
+  },
+});
+bindSetting("setHapticFeedback", "hapticFeedback", {
+  onUpdate: (v) => {
+    if (v) triggerHaptic("medium");
+  },
+});
+bindSetting("setClipboardUrlPrompt", "clipboardUrlPrompt", {
+  onUpdate: (v) => {
+    triggerHaptic("light");
+    showToast(v ? "Nabídka vložení ze schránky zapnuta" : "Nabídka vložení ze schránky vypnuta");
   },
 });
 bindSetting("setDefaultVolume", "defaultVolume", {
@@ -3595,7 +4377,12 @@ bindSetting("setDefaultVolume", "defaultVolume", {
   onUpdate: (v) => { $("setDefaultVolLabel").textContent = `${v}%`; },
 });
 bindSetting("setMediaSession", "mediaSession", { onUpdate: () => updateMediaSession() });
-bindSetting("setRememberVolume", "rememberVolume", { onUpdate: () => { state.settings.lastVolume = Math.round(audioEl.volume * 100); } });
+bindSetting("setRememberVolume", "rememberVolume", {
+  onUpdate: () => {
+    const v = USE_NATIVE_AUDIO ? nativeAudio.volume : audioEl.volume;
+    state.settings.lastVolume = Math.round(v * 100);
+  },
+});
 bindSetting("setRememberAudioFx", "rememberAudioFx", { onUpdate: () => { state.settings.lastPitch = state.pitchSemitones; state.settings.lastReverb = state.reverbPercent; } });
 bindSetting("setRememberPlaybackModes", "rememberPlaybackModes", { onUpdate: () => { state.settings.lastShuffle = state.shuffle; state.settings.lastRepeat = state.repeatMode; } });
 bindSetting("setRememberPlaybackState", "rememberPlaybackState");

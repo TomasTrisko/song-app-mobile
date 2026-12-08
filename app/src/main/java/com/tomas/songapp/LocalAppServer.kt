@@ -25,6 +25,7 @@ class LocalAppServer(private val appContext: Context) {
     private val songsJsonFile = File(dataDir, "songs.json")
     private val playlistsJsonFile = File(dataDir, "playlists.json")
     private val settingsJsonFile = File(dataDir, "settings.json")
+    private val statsJsonFile = File(dataDir, "stats.json")
     private val prefs = appContext.getSharedPreferences("songapp_persistent_prefs", Context.MODE_PRIVATE)
     private val jsonLock = Any()
     private val ytdlLock = Any()
@@ -343,6 +344,15 @@ class LocalAppServer(private val appContext: Context) {
 
         if (m == "GET" && p == "/api/update-status") {
             sendJson(out, 200, buildUpdateStatusJson().toString()); return
+        }
+
+        // Listening stats
+        if (m == "GET" && p == "/api/stats") {
+            val live = MusicForegroundService.instance?.buildStatsJson()
+            val raw = live ?: synchronized(jsonLock) {
+                if (statsJsonFile.exists()) statsJsonFile.readText(StandardCharsets.UTF_8).ifBlank { "{}" } else "{}"
+            }
+            sendJson(out, 200, raw); return
         }
 
         // Songs
