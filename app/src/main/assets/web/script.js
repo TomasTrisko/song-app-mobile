@@ -665,7 +665,10 @@ function setNpTab(tab) {
   $("npTabFx").classList.toggle("active", tab === "fx");
   if (tab === "lyrics") {
     const song = getSongById(state.playingId || state.selectedId);
-    if (song) renderLyricsView(song, false);
+    if (song) {
+      renderLyricsView(song, false);
+      scheduleAutoTranslate(song);
+    }
     if (!audioEl.paused) startAnimationLoop();
   }
   if (tab === "fx") renderUpNextList();
@@ -1076,7 +1079,8 @@ function getTranslationCacheKey(song, lang) {
 }
 
 async function fetchLyricsTranslation(song, targetLang) {
-  const parsed = state.parsedLyrics && (state.playingId || state.selectedId) === song.id ? state.parsedLyrics : parseLyrics(song.lyrics);
+  // Always parse this exact song's lyrics (never reuse stale state.parsedLyrics from a previous song!)
+  const parsed = parseLyrics(song.lyrics);
   const nonEmptyIndices = [];
   const textsToSend = [];
   parsed.lines.forEach((l, idx) => {
@@ -1116,6 +1120,7 @@ async function translateCurrentLyrics() {
     return;
   }
 
+  const songId = song.id;
   const btn = $("translateBtn");
   state.translating = true;
   btn.disabled = true;
@@ -1126,8 +1131,10 @@ async function translateCurrentLyrics() {
     state.translationCache[cacheKey] = full;
     state.activeTranslationLang = targetLang;
     state.translationMode = state.settings.defaultTranslationMode || "both";
-    renderLyricsView(song, true);
-    if (state.fsLyricsOpen) renderFsLyrics(true);
+    if ((state.playingId || state.selectedId) === songId) {
+      renderLyricsView(song, true);
+      if (state.fsLyricsOpen) renderFsLyrics(true);
+    }
     showToast("Lyrics přeloženy");
   } catch (err) {
     showToast(err.message || "Chyba při překladu", true);
@@ -1417,7 +1424,8 @@ function renderFsLyrics(force = false) {
     if (!song.lyrics?.trim()) {
       $("fsLyricsContent").innerHTML = `<div class="fs-lyric-line" style="cursor:default;">Tato písnička nemá zadané lyrics.</div>`;
     } else {
-      const parsed = state.parsedLyrics && (state.playingId || state.selectedId) === song.id ? state.parsedLyrics : parseLyrics(song.lyrics);
+      const parsed = parseLyrics(song.lyrics);
+      if (!state.parsedLyrics) state.parsedLyrics = parsed;
       $("fsLyricsContent").innerHTML = parsed.lines.map((line, i) => {
         if (line.isEmpty) return `<div class="fs-lyric-gap"></div>`;
         if (showTr && cachedLines[i]) {
@@ -1454,11 +1462,13 @@ function syncFsActiveLyric(activeIdx, shouldScroll = true) {
 }
 
 function openFsLyrics() {
-  if (!getSongById(state.playingId || state.selectedId)) { showToast("Nejprve vyber písničku.", true); return; }
+  const song = getSongById(state.playingId || state.selectedId);
+  if (!song) { showToast("Nejprve vyber písničku.", true); return; }
   state.fsLyricsOpen = true;
   $("fsLyricsOverlay").classList.add("open");
   setAndroidKeepScreenOn(true);
   renderFsLyrics(true);
+  scheduleAutoTranslate(song);
   if (!audioEl.paused) startAnimationLoop();
 }
 
@@ -1612,6 +1622,10 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
   state.playingId = id;
   state.loopA = null;
   state.loopB = null;
+  state.parsedLyrics = null;
+  state.renderedLyricsKey = "";
+  state.activeLyricIdx = -1;
+  cachedDetailLyricNodes = [];
   if (recordHistory) recordShuffleHistory(id);
 
   ensureAudioGraph();
