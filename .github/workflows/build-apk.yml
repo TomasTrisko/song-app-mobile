@@ -58,8 +58,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: Song App v1.0.${{ github.run_number }}
-          body: "Automaticky sestavená aktualizace Song App Mobile (v1.0.${{ github.run_number }})."
+          name: Pulse v1.0.${{ github.run_number }}
+          body: "Automaticky sestavená aktualizace Pulse (v1.0.${{ github.run_number }})."
           files: |
             dist/SongApp-Mobile.apk
             dist/version.json
