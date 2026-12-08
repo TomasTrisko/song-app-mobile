@@ -5,11 +5,14 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.PresetReverb
 import android.net.Uri
@@ -128,6 +131,19 @@ class MusicForegroundService : Service() {
 
     private lateinit var exoPlayer: ExoPlayer
     private lateinit var mediaSession: MediaSessionCompat
+    private lateinit var audioManager: AudioManager
+    private var preMuteStreamVolume: Int = 5
+
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
+                if (::exoPlayer.isInitialized && ::audioManager.isInitialized) {
+                    syncExoVolumeWithDevice()
+                    emitStateChanged()
+                }
+            }
+        }
+    }
 
     private var envReverb: EnvironmentalReverb? = null
     private var presetReverb: PresetReverb? = null
@@ -194,6 +210,8 @@ class MusicForegroundService : Service() {
         loadShuffleFromDisk()
         loadInitialPrefsFromSettings()
 
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
         // No audio ducking on system notifications (handleAudioFocus = false),
         // native automatic pause on headphone/BT disconnect (setHandleAudioBecomingNoisy),
         // and native ExoPlayer WakeLock (WAKE_MODE_LOCAL)
@@ -210,8 +228,15 @@ class MusicForegroundService : Service() {
                 setWakeMode(C.WAKE_MODE_LOCAL)
             }
 
-        exoPlayer.volume = if (isMuted) 0f else volumeLevel
         applyOffloadPreference()
+        syncExoVolumeWithDevice()
+
+        val volFilter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(volumeReceiver, volFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(volumeReceiver, volFilter)
+        }
 
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -311,6 +336,7 @@ class MusicForegroundService : Service() {
 
     override fun onDestroy() {
         instance = null
+        try { unregisterReceiver(volumeReceiver) } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
         flushListeningTime(saveToDisk = true)
         persistShuffleToDisk()
@@ -435,7 +461,7 @@ class MusicForegroundService : Service() {
         applyPitchInternal()
         applyOffloadPreference()
         applyNativeReverb()
-        exoPlayer.volume = if (isMuted) 0f else volumeLevel
+        syncExoVolumeWithDevice()
         if (autoPlay) {
             exoPlayer.play()
         } else {
@@ -447,6 +473,7 @@ class MusicForegroundService : Service() {
 
     fun resumePlayback() {
         if (currentSongId == null) return
+        syncExoVolumeWithDevice()
         if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
             exoPlayer.seekTo(0L)
             exoPlayer.prepare()
@@ -473,16 +500,29 @@ class MusicForegroundService : Service() {
     }
 
     fun setVolume(vol: Float) {
-        volumeLevel = vol.coerceIn(0f, 1f)
-        if (volumeLevel == 0f) isMuted = true
-        else if (isMuted) isMuted = false
-        exoPlayer.volume = if (isMuted) 0f else volumeLevel
+        try {
+            val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val target = (vol.coerceIn(0f, 1f) * maxV).roundToInt().coerceIn(0, maxV)
+            if (target > 0) preMuteStreamVolume = target
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        } catch (_: Exception) {}
+        syncExoVolumeWithDevice()
         emitStateChanged()
     }
 
     fun setMuted(muted: Boolean) {
-        isMuted = muted
-        exoPlayer.volume = if (isMuted) 0f else volumeLevel
+        try {
+            val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (muted) {
+                if (cur > 0) preMuteStreamVolume = cur
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            } else {
+                val restore = if (preMuteStreamVolume > 0) preMuteStreamVolume else (maxV / 3).coerceAtLeast(1)
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restore.coerceIn(1, maxV), 0)
+            }
+        } catch (_: Exception) {}
+        syncExoVolumeWithDevice()
         emitStateChanged()
     }
 
@@ -660,6 +700,7 @@ class MusicForegroundService : Service() {
     }
 
     fun buildStateJson(): String {
+        syncExoVolumeWithDevice()
         val dur = safeDurationMs()
         val pos = if (currentSongId != null) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
         val qArr = JSONArray()
@@ -721,18 +762,28 @@ class MusicForegroundService : Service() {
         exoPlayer.playbackParameters = PlaybackParameters(rate, rate)
     }
 
+    private fun syncExoVolumeWithDevice() {
+        try {
+            if (!::audioManager.isInitialized) return
+            val cur = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val maxV = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            if (cur > 0) preMuteStreamVolume = cur
+            volumeLevel = (cur.toFloat() / maxV.toFloat()).coerceIn(0f, 1f)
+            isMuted = (cur == 0)
+            if (::exoPlayer.isInitialized) {
+                // Unity gain (1.0f) so Android STREAM_MUSIC controls volume natively,
+                // and explicit 0.0f when device media volume is 0 for guaranteed silence.
+                exoPlayer.volume = if (cur == 0) 0f else 1f
+            }
+        } catch (_: Exception) {}
+    }
+
     private fun applyOffloadPreference() {
         try {
-            val enableOffload = (pitchSemitones == 0 && reverbPercent == 0)
-            val mode = if (enableOffload) {
-                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-            } else {
-                TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-            }
+            // Keep Audio Offload disabled so audio always routes through Android AudioFlinger
+            // and strictly respects the phone's STREAM_MUSIC volume (avoids Xiaomi/HyperOS DSP full-volume bug).
             val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
-                .setAudioOffloadMode(mode)
-                .setIsGaplessSupportRequired(false)
-                .setIsSpeedChangeSupportRequired(false)
+                .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
                 .build()
             exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                 .buildUpon()
@@ -1031,9 +1082,6 @@ class MusicForegroundService : Service() {
             pauseOnDisconnect = s.optBoolean("pauseOnDisconnect", true)
             lightweightCoversOff = s.optBoolean("lightweightMode", false)
             sortBy = s.optString("sortBy", "newest")
-            val remVol = s.optBoolean("rememberVolume", false)
-            val vPct = if (remVol) s.optInt("lastVolume", 40) else s.optInt("defaultVolume", 40)
-            volumeLevel = (vPct.coerceIn(0, 100) / 100f)
             if (s.optBoolean("rememberAudioFx", true)) {
                 pitchSemitones = s.optInt("lastPitch", 0).coerceIn(-12, 12)
                 reverbPercent = s.optInt("lastReverb", 0).coerceIn(0, 100)
