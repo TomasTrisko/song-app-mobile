@@ -3447,20 +3447,18 @@ function syncSettingsControls() {
 
 function applyInitialSettings() {
   const s = state.settings;
-  const vol = Math.max(0, Math.min(100, Number((s.rememberVolume ? s.lastVolume : s.defaultVolume) ?? 40))) / 100;
   if (USE_NATIVE_AUDIO) {
-    nativeAudio.volume = vol;
-    nativeAudio.muted = vol === 0;
+    // Device STREAM_MUSIC controls real volume; do NOT override user's phone volume on startup!
     try {
-      window.AndroidApp.nativeSetVolume(vol);
       window.AndroidApp.nativeSetPauseOnDisconnect(s.pauseOnDisconnect !== false);
       window.AndroidApp.nativeSetSortBy(s.sortBy || "newest");
     } catch {}
   } else {
+    const vol = Math.max(0, Math.min(100, Number((s.rememberVolume ? s.lastVolume : s.defaultVolume) ?? 40))) / 100;
     audioEl.volume = vol;
     audioEl.muted = vol === 0;
+    syncVolumeUI(vol);
   }
-  syncVolumeUI(vol);
 
   state.pitchSemitones = s.rememberAudioFx ? Number(s.lastPitch || 0) : 0;
   state.reverbPercent = s.rememberAudioFx ? Number(s.lastReverb || 0) : 0;
