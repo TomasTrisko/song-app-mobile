@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -97,6 +98,9 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Always bind physical volume buttons to Android Media Volume (STREAM_MUSIC)
+        volumeControlStream = AudioManager.STREAM_MUSIC
 
         // True edge-to-edge layout for POCO F9 Ultra & modern tall punch-hole displays
         WindowCompat.setDecorFitsSystemWindows(window, false)
