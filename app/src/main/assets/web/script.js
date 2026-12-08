@@ -752,9 +752,69 @@ function openPatchNotes() {
 }
 
 // ===================== LISTENING STATS, LYRIC SHARE SHEET & OPT-IN CLIPBOARD =====================
+let jsListenStartMs = 0;
+let jsListenSongId = null;
+let jsPlayCountedId = null;
+let statsSaveTimer = null;
+
+function persistStatsToServer(immediate = false) {
+  if (USE_NATIVE_AUDIO || !state.serverAvailable) return;
+  const doSave = () => {
+    fetch("/api/stats", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(state.stats || {}),
+    }).catch(() => {});
+  };
+  clearTimeout(statsSaveTimer);
+  if (immediate) doSave();
+  else statsSaveTimer = setTimeout(doSave, 1200);
+}
+
+function startJsListeningClock() {
+  if (USE_NATIVE_AUDIO || !state.playingId) return;
+  const sid = state.playingId;
+  if (jsListenSongId && jsListenSongId !== sid) flushJsListeningTime(false);
+  jsListenSongId = sid;
+  jsListenStartMs = Date.now();
+  if (jsPlayCountedId !== sid) {
+    jsPlayCountedId = sid;
+    if (!state.stats || typeof state.stats !== "object") state.stats = {};
+    const cur = state.stats[sid] || { playCount: 0, totalSeconds: 0, lastPlayedAt: 0 };
+    cur.playCount = Number(cur.playCount || 0) + 1;
+    cur.lastPlayedAt = Date.now();
+    state.stats[sid] = cur;
+    persistStatsToServer(false);
+    if (!state.isBackground) updateSettingsStatsPreview();
+  }
+}
+
+function flushJsListeningTime(saveNow = true) {
+  if (USE_NATIVE_AUDIO) return;
+  const sid = jsListenSongId;
+  const start = jsListenStartMs;
+  jsListenStartMs = 0;
+  if (!sid || !start) return;
+  const sec = Math.max(0, Math.min(7200, Math.floor((Date.now() - start) / 1000)));
+  if (sec > 0) {
+    if (!state.stats || typeof state.stats !== "object") state.stats = {};
+    const cur = state.stats[sid] || { playCount: 0, totalSeconds: 0, lastPlayedAt: 0 };
+    cur.totalSeconds = Number(cur.totalSeconds || 0) + sec;
+    cur.lastPlayedAt = Date.now();
+    state.stats[sid] = cur;
+    if (saveNow) persistStatsToServer(true);
+    if (!state.isBackground) updateSettingsStatsPreview();
+  }
+}
+
 function getSongStat(id) {
   const st = state.stats && state.stats[id];
-  return st ? { playCount: Number(st.playCount || 0), totalSeconds: Number(st.totalSeconds || 0), lastPlayedAt: Number(st.lastPlayedAt || 0) } : { playCount: 0, totalSeconds: 0, lastPlayedAt: 0 };
+  const liveExtra = (!USE_NATIVE_AUDIO && jsListenStartMs > 0 && jsListenSongId === id)
+    ? Math.max(0, Math.min(7200, Math.floor((Date.now() - jsListenStartMs) / 1000)))
+    : 0;
+  return st
+    ? { playCount: Number(st.playCount || 0), totalSeconds: Number(st.totalSeconds || 0) + liveExtra, lastPlayedAt: Number(st.lastPlayedAt || 0) }
+    : { playCount: 0, totalSeconds: liveExtra, lastPlayedAt: 0 };
 }
 
 function updateSettingsStatsPreview() {
@@ -2025,6 +2085,8 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
     return;
   }
 
+  flushJsListeningTime(true);
+  jsPlayCountedId = null;
   state.playingId = id;
   state.loopA = null;
   state.loopB = null;
@@ -3458,6 +3520,9 @@ function applyInitialSettings() {
     audioEl.volume = vol;
     audioEl.muted = vol === 0;
     syncVolumeUI(vol);
+    if (IS_NATIVE_ANDROID && typeof window.AndroidApp.setPauseOnDisconnect === "function") {
+      try { window.AndroidApp.setPauseOnDisconnect(s.pauseOnDisconnect !== false); } catch {}
+    }
   }
 
   state.pitchSemitones = s.rememberAudioFx ? Number(s.lastPitch || 0) : 0;
@@ -4353,6 +4418,8 @@ bindSetting("setPauseOnDisconnect", "pauseOnDisconnect", {
   onUpdate: (v) => {
     if (USE_NATIVE_AUDIO) {
       try { window.AndroidApp.nativeSetPauseOnDisconnect(Boolean(v)); } catch {}
+    } else if (IS_NATIVE_ANDROID && typeof window.AndroidApp.setPauseOnDisconnect === "function") {
+      try { window.AndroidApp.setPauseOnDisconnect(Boolean(v)); } catch {}
     }
     triggerHaptic("light");
   },
@@ -4396,6 +4463,7 @@ on("installUpdateBtn", "click", triggerApkInstall);
 audioEl.addEventListener("play", () => {
   ensureAudioGraph();
   applyPitchRate();
+  startJsListeningClock();
   notifyAndroidPlayback(true);
   if (state.isBackground) {
     uiDirtyFromBackground = true;
@@ -4407,6 +4475,7 @@ audioEl.addEventListener("play", () => {
   startAnimationLoop();
 });
 audioEl.addEventListener("pause", () => {
+  flushJsListeningTime(true);
   persistPlaybackPosition(true);
   persistShuffleState(true);
   notifyAndroidPlayback(false);
@@ -4419,7 +4488,11 @@ audioEl.addEventListener("pause", () => {
   renderPlayer();
   updateMediaSession();
 });
-audioEl.addEventListener("ended", () => { if (!state.syncMode) playAdjacent(1, true); });
+audioEl.addEventListener("ended", () => {
+  flushJsListeningTime(true);
+  jsPlayCountedId = null;
+  if (!state.syncMode) playAdjacent(1, true);
+});
 audioEl.addEventListener("loadedmetadata", () => {
   applyPitchRate();
   notifyAndroidPlayback(!audioEl.paused);
@@ -4459,6 +4532,7 @@ document.addEventListener("visibilitychange", () => {
 
 window.addEventListener("beforeunload", () => {
   setAndroidKeepScreenOn(false);
+  flushJsListeningTime(true);
   persistPlaybackPosition(true);
   persistShuffleState(true);
   saveSettings(true);

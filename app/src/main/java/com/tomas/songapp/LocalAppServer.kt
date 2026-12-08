@@ -348,11 +348,23 @@ class LocalAppServer(private val appContext: Context) {
 
         // Listening stats
         if (m == "GET" && p == "/api/stats") {
-            val live = MusicForegroundService.instance?.buildStatsJson()
-            val raw = live ?: synchronized(jsonLock) {
+            val raw = synchronized(jsonLock) {
                 if (statsJsonFile.exists()) statsJsonFile.readText(StandardCharsets.UTF_8).ifBlank { "{}" } else "{}"
             }
             sendJson(out, 200, raw); return
+        }
+        if (m == "PUT" && p == "/api/stats") {
+            val body = JSONObject(String(req.body, StandardCharsets.UTF_8).ifBlank { "{}" })
+            val outText = body.toString()
+            synchronized(jsonLock) {
+                val tmp = File(dataDir, "stats.json.tmp")
+                tmp.writeText(outText, StandardCharsets.UTF_8)
+                if (!tmp.renameTo(statsJsonFile)) {
+                    statsJsonFile.writeText(outText, StandardCharsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+            sendJson(out, 200, outText); return
         }
 
         // Songs

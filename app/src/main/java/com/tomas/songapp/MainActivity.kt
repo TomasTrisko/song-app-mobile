@@ -42,6 +42,23 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
+class BackgroundWebView(context: Context) : WebView(context) {
+    @Volatile
+    var keepAliveForAudio: Boolean = false
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        if (visibility != View.GONE && keepAliveForAudio) {
+            super.onWindowVisibilityChanged(View.VISIBLE)
+        } else {
+            super.onWindowVisibilityChanged(visibility)
+        }
+    }
+
+    fun applyRealWindowVisibility(visible: Boolean) {
+        super.onWindowVisibilityChanged(if (visible) View.VISIBLE else View.INVISIBLE)
+    }
+}
+
 class MainActivity : AppCompatActivity() {
 
     companion object {
@@ -49,7 +66,7 @@ class MainActivity : AppCompatActivity() {
         private var sharedServer: LocalAppServer? = null
     }
 
-    private lateinit var webView: WebView
+    private lateinit var webView: BackgroundWebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
     private var pendingInstallAfterPermission = false
     private var insetTopDp = 0
@@ -57,13 +74,31 @@ class MainActivity : AppCompatActivity() {
     private var webReady = false
     @Volatile
     private var isActivityVisible = false
+    @Volatile
+    private var isAudioPlaying = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val sleepWebViewRunnable = Runnable {
+        if (!isActivityVisible && !isAudioPlaying && ::webView.isInitialized) {
+            webView.keepAliveForAudio = false
+            webView.applyRealWindowVisibility(false)
+            webView.onPause()
+            webView.pauseTimers()
+        }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                Intent.ACTION_SCREEN_OFF -> sleepWebViewCompletely()
-                Intent.ACTION_SCREEN_ON -> if (!isFinishing && isActivityVisible) wakeWebViewAndSync()
+                Intent.ACTION_SCREEN_OFF -> {
+                    pushBackgroundModeToWeb(true)
+                    if (!isAudioPlaying) scheduleWebViewSleepIfIdle()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    if (!isFinishing && isActivityVisible) {
+                        wakeWebViewNow()
+                        pushBackgroundModeToWeb(false)
+                    }
+                }
             }
         }
     }
@@ -99,7 +134,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Always bind physical volume buttons to Android Media Volume (STREAM_MUSIC)
+        // Bind physical volume buttons to Android Media Volume (STREAM_MUSIC)
         volumeControlStream = AudioManager.STREAM_MUSIC
 
         // True edge-to-edge layout for POCO F9 Ultra & modern tall punch-hole displays
@@ -119,22 +154,13 @@ class MainActivity : AppCompatActivity() {
             registerReceiver(screenReceiver, screenFilter)
         }
 
-        // Start native ExoPlayer service early so it is ready immediately
-        try {
-            startService(Intent(this, MusicForegroundService::class.java).apply {
-                action = MusicForegroundService.ACTION_INIT
-            })
-        } catch (_: Exception) {}
-
         val server = sharedServer ?: LocalAppServer(applicationContext).also {
             it.start()
             sharedServer = it
         }
         val port = server.port
 
-        // Pure foreground WebView: audio runs natively in ExoPlayer (MusicForegroundService),
-        // so WebView can truly sleep (0% CPU/GPU) whenever the screen is off or app is in background!
-        webView = WebView(this).apply {
+        webView = BackgroundWebView(this).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -159,7 +185,6 @@ class MainActivity : AppCompatActivity() {
                     super.onPageFinished(view, url)
                     webReady = true
                     pushSafeInsetsToWeb()
-                    pushNativeSnapshotToWeb()
                 }
             }
             webChromeClient = object : WebChromeClient() {
@@ -205,28 +230,20 @@ class MainActivity : AppCompatActivity() {
 
         webView.loadUrl("http://127.0.0.1:$port/")
 
-        // Forward native ExoPlayer state & stats ONLY when UI is visible (zero background WebView wakeups!)
-        MusicForegroundService.onStateChanged = { stateJson ->
-            if (isActivityVisible && webReady) {
-                runOnUiThread {
-                    if (isActivityVisible && webReady && ::webView.isInitialized) {
-                        webView.evaluateJavascript(
-                            "window.onNativePlayerState && window.onNativePlayerState($stateJson);",
-                            null
-                        )
+        MusicForegroundService.onMediaAction = { act ->
+            runOnUiThread {
+                if (::webView.isInitialized && webReady) {
+                    if (act == "play" || act == "toggle" || act == "next" || act == "prev") {
+                        wakeWebViewNow()
                     }
+                    webView.evaluateJavascript("window.handleAndroidMediaAction && window.handleAndroidMediaAction('$act');", null)
                 }
             }
         }
-        MusicForegroundService.onStatsChanged = { statsJson ->
-            if (isActivityVisible && webReady) {
-                runOnUiThread {
-                    if (isActivityVisible && webReady && ::webView.isInitialized) {
-                        webView.evaluateJavascript(
-                            "window.onNativeStats && window.onNativeStats($statsJson);",
-                            null
-                        )
-                    }
+        MusicForegroundService.onSeekTo = { posMs ->
+            runOnUiThread {
+                if (::webView.isInitialized && webReady) {
+                    webView.evaluateJavascript("window.handleAndroidSeekTo && window.handleAndroidSeekTo($posMs);", null)
                 }
             }
         }
@@ -251,57 +268,46 @@ class MainActivity : AppCompatActivity() {
         webView.evaluateJavascript(js, null)
     }
 
-    private fun pushNativeSnapshotToWeb() {
-        if (!webReady || !isActivityVisible || !::webView.isInitialized) return
-        val svc = MusicForegroundService.instance ?: return
-        val stateJson = svc.buildStateJson()
-        val statsJson = svc.buildStatsJson()
-        webView.evaluateJavascript(
-            "window.onNativeStats && window.onNativeStats($statsJson);" +
-                "window.onNativePlayerState && window.onNativePlayerState($stateJson);",
-            null
-        )
-    }
-
-    private fun sleepWebViewCompletely() {
+    private fun pushBackgroundModeToWeb(isBg: Boolean) {
+        if (!webReady || !::webView.isInitialized) return
         runOnUiThread {
-            if (!::webView.isInitialized) return@runOnUiThread
-            if (webReady) {
+            if (::webView.isInitialized && webReady) {
                 webView.evaluateJavascript(
-                    "window.handleAndroidBackgroundState && window.handleAndroidBackgroundState(true);",
+                    "window.handleAndroidBackgroundState && window.handleAndroidBackgroundState(${if (isBg) "true" else "false"});",
                     null
                 )
             }
-            webView.onPause()
-            webView.pauseTimers()
         }
     }
 
-    private fun wakeWebViewAndSync() {
-        runOnUiThread {
-            if (!::webView.isInitialized) return@runOnUiThread
-            webView.onResume()
-            webView.resumeTimers()
-            if (webReady) {
-                webView.evaluateJavascript(
-                    "window.handleAndroidBackgroundState && window.handleAndroidBackgroundState(false);",
-                    null
-                )
-                pushNativeSnapshotToWeb()
-            }
+    private fun wakeWebViewNow() {
+        mainHandler.removeCallbacks(sleepWebViewRunnable)
+        if (!::webView.isInitialized) return
+        webView.keepAliveForAudio = true
+        webView.onResume()
+        webView.resumeTimers()
+        webView.applyRealWindowVisibility(true)
+    }
+
+    private fun scheduleWebViewSleepIfIdle() {
+        mainHandler.removeCallbacks(sleepWebViewRunnable)
+        if (!isActivityVisible && !isAudioPlaying) {
+            mainHandler.postDelayed(sleepWebViewRunnable, 450L)
         }
     }
 
     override fun onStart() {
         super.onStart()
         isActivityVisible = true
-        wakeWebViewAndSync()
+        wakeWebViewNow()
+        pushBackgroundModeToWeb(false)
     }
 
     override fun onResume() {
         super.onResume()
         isActivityVisible = true
-        wakeWebViewAndSync()
+        wakeWebViewNow()
+        pushBackgroundModeToWeb(false)
         if (pendingInstallAfterPermission) {
             pendingInstallAfterPermission = false
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
@@ -312,19 +318,23 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Activity partially obscured or leaving foreground
     }
 
     override fun onStop() {
         super.onStop()
         isActivityVisible = false
-        // ExoPlayer keeps playing natively in MusicForegroundService while WebView sleeps 100%!
-        sleepWebViewCompletely()
+        pushBackgroundModeToWeb(true)
+        if (isAudioPlaying) {
+            webView.keepAliveForAudio = true
+        } else {
+            scheduleWebViewSleepIfIdle()
+        }
     }
 
     override fun onDestroy() {
-        MusicForegroundService.onStateChanged = null
-        MusicForegroundService.onStatsChanged = null
+        mainHandler.removeCallbacks(sleepWebViewRunnable)
+        MusicForegroundService.onMediaAction = null
+        MusicForegroundService.onSeekTo = null
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }
@@ -401,9 +411,6 @@ class MainActivity : AppCompatActivity() {
         fun isNative(): Boolean = true
 
         @JavascriptInterface
-        fun hasNativeAudio(): Boolean = true
-
-        @JavascriptInterface
         fun setKeepScreenOn(keepOn: Boolean) {
             runOnUiThread {
                 if (keepOn) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -420,6 +427,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 } catch (_: Exception) {}
             }
+        }
+
+        @JavascriptInterface
+        fun setPauseOnDisconnect(enabled: Boolean) {
+            MusicForegroundService.pauseOnDisconnect = enabled
         }
 
         @JavascriptInterface
@@ -471,161 +483,63 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun updatePlaybackMedia(
+            title: String,
+            artist: String,
+            album: String,
+            coverPath: String,
+            playing: Boolean,
+            positionMs: Long,
+            durationMs: Long,
+            speed: Float
+        ) {
+            isAudioPlaying = playing
+            runOnUiThread {
+                if (playing) {
+                    mainHandler.removeCallbacks(sleepWebViewRunnable)
+                    if (::webView.isInitialized) webView.keepAliveForAudio = true
+                } else if (!isActivityVisible) {
+                    scheduleWebViewSleepIfIdle()
+                }
+            }
+            val intent = Intent(this@MainActivity, MusicForegroundService::class.java).apply {
+                action = MusicForegroundService.ACTION_UPDATE
+                putExtra(MusicForegroundService.EXTRA_TITLE, title)
+                putExtra(MusicForegroundService.EXTRA_ARTIST, artist)
+                putExtra(MusicForegroundService.EXTRA_ALBUM, album)
+                putExtra(MusicForegroundService.EXTRA_COVER, coverPath)
+                putExtra(MusicForegroundService.EXTRA_PLAYING, playing)
+                putExtra(MusicForegroundService.EXTRA_POSITION_MS, positionMs)
+                putExtra(MusicForegroundService.EXTRA_DURATION_MS, durationMs)
+                putExtra(MusicForegroundService.EXTRA_SPEED, speed)
+            }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    ContextCompat.startForegroundService(this@MainActivity, intent)
+                } else {
+                    startService(intent)
+                }
+            } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
+        fun stopPlaybackNotification() {
+            isAudioPlaying = false
+            runOnUiThread {
+                if (!isActivityVisible) scheduleWebViewSleepIfIdle()
+            }
+            try {
+                startService(Intent(this@MainActivity, MusicForegroundService::class.java).apply {
+                    action = MusicForegroundService.ACTION_STOP
+                })
+            } catch (_: Exception) {}
+        }
+
+        @JavascriptInterface
         fun installDownloadedUpdate(): Boolean {
             var launched = false
             runOnUiThread { launched = launchApkInstaller() }
             return launched
-        }
-
-        // ---- NATIVE EXOPLAYER AUDIO ENGINE COMMANDS ----
-
-        @JavascriptInterface
-        fun nativePlaySong(songId: String, queuePlaylistId: String, recordHistory: Boolean) {
-            val qPl = if (queuePlaylistId == "__KEEP__") null else queuePlaylistId
-            MusicForegroundService.dispatch(this@MainActivity, startForegroundIfNeeded = true) { svc ->
-                svc.playSong(songId, qPl, recordHistory = recordHistory, autoPlay = true)
-            }
-        }
-
-        @JavascriptInterface
-        fun nativeLoadSongPaused(songId: String, seekMs: Long, queuePlaylistId: String) {
-            val qPl = if (queuePlaylistId == "__KEEP__") null else queuePlaylistId
-            MusicForegroundService.dispatch(this@MainActivity, startForegroundIfNeeded = false) { svc ->
-                svc.playSong(songId, qPl, recordHistory = false, autoPlay = false, seekMs = seekMs)
-            }
-        }
-
-        @JavascriptInterface
-        fun nativeTogglePlayPause() {
-            MusicForegroundService.dispatch(this@MainActivity, startForegroundIfNeeded = true) { it.togglePlayPause() }
-        }
-
-        @JavascriptInterface
-        fun nativePlay() {
-            MusicForegroundService.dispatch(this@MainActivity, startForegroundIfNeeded = true) { it.resumePlayback() }
-        }
-
-        @JavascriptInterface
-        fun nativePause() {
-            MusicForegroundService.dispatch(this@MainActivity) { it.pausePlayback() }
-        }
-
-        @JavascriptInterface
-        fun nativeNext() {
-            MusicForegroundService.dispatch(this@MainActivity, startForegroundIfNeeded = true) { it.playAdjacent(1, false) }
-        }
-
-        @JavascriptInterface
-        fun nativePrev() {
-            MusicForegroundService.dispatch(this@MainActivity, startForegroundIfNeeded = true) { it.playAdjacent(-1, false) }
-        }
-
-        @JavascriptInterface
-        fun nativeSeekTo(posMs: Long) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.seekTo(posMs) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetVolume(vol: Float) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setVolume(vol) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetMuted(muted: Boolean) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setMuted(muted) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetPitch(semitones: Int) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setPitch(semitones) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetReverb(percent: Int) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setReverb(percent) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetShuffle(enabled: Boolean) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setShuffle(enabled) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetRepeat(mode: String) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setRepeatMode(mode) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetSortBy(sortBy: String) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setSortBy(sortBy) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetQueuePlaylist(plId: String) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setQueuePlaylistId(plId) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetPauseOnDisconnect(enabled: Boolean) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setPauseOnDisconnect(enabled) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetLightweight(lw: Boolean) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setLightweightCoversOff(lw) }
-        }
-
-        @JavascriptInterface
-        fun nativeSetAbLoop(aMs: Long, bMs: Long) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.setAbLoop(aMs, bMs) }
-        }
-
-        @JavascriptInterface
-        fun nativeEnqueueUpNext(songId: String) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.enqueueUpNext(songId) }
-        }
-
-        @JavascriptInterface
-        fun nativeRemoveUpNextAt(index: Int) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.removeUpNextAt(index) }
-        }
-
-        @JavascriptInterface
-        fun nativeClearUpNext() {
-            MusicForegroundService.dispatch(this@MainActivity) { it.clearUpNext() }
-        }
-
-        @JavascriptInterface
-        fun nativeReloadLibrary() {
-            MusicForegroundService.dispatch(this@MainActivity) { it.reloadLibraryFromDisk() }
-        }
-
-        @JavascriptInterface
-        fun nativeOnSongDeleted(songId: String) {
-            MusicForegroundService.dispatch(this@MainActivity) { it.stopAndClearIfDeleted(songId) }
-        }
-
-        @JavascriptInterface
-        fun nativeGetStateJson(): String {
-            var out = "{}"
-            val latch = CountDownLatch(1)
-            mainHandler.post {
-                try {
-                    MusicForegroundService.instance?.let { out = it.buildStateJson() }
-                } catch (_: Exception) {}
-                latch.countDown()
-            }
-            try { latch.await(250, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
-            return out
-        }
-
-        @JavascriptInterface
-        fun nativeGetStatsJson(): String {
-            return try {
-                MusicForegroundService.instance?.buildStatsJson() ?: "{}"
-            } catch (_: Exception) {
-                "{}"
-            }
         }
     }
 }
