@@ -1271,3 +1271,17 @@ body.amoled-black .fs-bg-cover { opacity: 0.14; }
   padding: 8px 8px;
   font-size: 0.74rem;
 }
+
+/* ANDROID KEYBOARD OPEN: KEEP ALL INPUTS & SHEETS CLEANLY ABOVE THE IME */
+body.keyboard-open .bottom-nav,
+body.keyboard-open .mini-player {
+  display: none !important;
+}
+body.keyboard-open .sheet,
+body.keyboard-open .sheet-tall {
+  max-height: calc(100dvh - var(--safe-top) - 6px);
+  padding-bottom: 6px;
+}
+body.keyboard-open .sheet-body {
+  padding-bottom: 24px;
+}

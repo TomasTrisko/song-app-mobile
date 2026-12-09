@@ -71,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingInstallAfterPermission = false
     private var insetTopDp = 0
     private var insetBottomDp = 0
+    private var imeBottomDp = 0
     private var webReady = false
     @Volatile
     private var isActivityVisible = false
@@ -155,6 +156,7 @@ class MainActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
+        window.decorView.setBackgroundColor(Color.parseColor("#0B0D12"))
 
         requestNotificationPermissionIfNeeded()
 
@@ -175,7 +177,7 @@ class MainActivity : AppCompatActivity() {
         val port = server.port
 
         webView = BackgroundWebView(this).apply {
-            layoutParams = ViewGroup.LayoutParams(
+            layoutParams = ViewGroup.MarginLayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -235,9 +237,17 @@ class MainActivity : AppCompatActivity() {
             val sys = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             insetTopDp = Math.ceil((sys.top / density).toDouble()).toInt()
-            insetBottomDp = Math.ceil((sys.bottom / density).toDouble()).toInt()
+            insetBottomDp = if (ime.bottom > 0) 0 else Math.ceil((sys.bottom / density).toDouble()).toInt()
+            imeBottomDp = Math.ceil((ime.bottom / density).toDouble()).toInt()
+
+            val lp = webView.layoutParams as? ViewGroup.MarginLayoutParams
+            if (lp != null && lp.bottomMargin != ime.bottom) {
+                lp.bottomMargin = ime.bottom
+                webView.layoutParams = lp
+            }
             pushSafeInsetsToWeb()
             insets
         }
@@ -277,8 +287,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun pushSafeInsetsToWeb() {
         if (!webReady || !::webView.isInitialized) return
+        val kbOpen = if (imeBottomDp > 0) "true" else "false"
         val js = "document.documentElement.style.setProperty('--safe-top','${insetTopDp}px');" +
-            "document.documentElement.style.setProperty('--safe-bottom','${insetBottomDp}px');"
+            "document.documentElement.style.setProperty('--safe-bottom','${insetBottomDp}px');" +
+            "document.documentElement.style.setProperty('--ime-bottom','${imeBottomDp}px');" +
+            "document.body.classList.toggle('keyboard-open',$kbOpen);" +
+            "window.handleAndroidKeyboardHeight && window.handleAndroidKeyboardHeight($imeBottomDp);"
         webView.evaluateJavascript(js, null)
     }
 

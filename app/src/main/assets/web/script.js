@@ -672,6 +672,31 @@ window.handleAndroidMediaSeek = function (posMs) {
 };
 window.handleAndroidSeekTo = window.handleAndroidMediaSeek;
 
+function scrollFocusedInputAboveKeyboard() {
+  const el = document.activeElement;
+  if (!el || !el.matches || !el.matches("input, textarea, select")) return;
+  try {
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch {
+    try { el.scrollIntoView(false); } catch {}
+  }
+}
+
+window.handleAndroidKeyboardHeight = function (imeDp) {
+  if (Number(imeDp) > 0) {
+    setTimeout(scrollFocusedInputAboveKeyboard, 60);
+    setTimeout(scrollFocusedInputAboveKeyboard, 220);
+  }
+};
+
+document.addEventListener("focusin", (e) => {
+  const t = e.target;
+  if (t && t.matches && t.matches("input, textarea")) {
+    setTimeout(scrollFocusedInputAboveKeyboard, 140);
+    setTimeout(scrollFocusedInputAboveKeyboard, 340);
+  }
+});
+
 window.handleAndroidBack = function () {
   const sheets = [
     "lyricActionSheet",
