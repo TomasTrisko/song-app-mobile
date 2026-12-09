@@ -722,9 +722,304 @@ class LocalAppServer(private val appContext: Context) {
         sendError(out, 404, "Nenalezeno")
     }
 
-    // ===================== NATIVE ANDROID YOUTUBE / YT MUSIC IMPORTER =====================
+    // ===================== NATIVE ANDROID YOUTUBE / YT MUSIC / SPOTIFY IMPORTER =====================
     private val audioExts = setOf("m4a", "mp3", "webm", "opus", "ogg", "wav", "flac", "aac", "mp4", "m4b", "3gp", "mkv")
     private val coverExts = setOf("jpg", "jpeg", "png", "webp")
+
+    private data class SpotifyTrackMeta(
+        val title: String,
+        val artist: String,
+        val album: String,
+        val coverUrl: String,
+        val durationSec: Int,
+        val trackId: String = ""
+    )
+
+    private data class SpotifyCollectionMeta(
+        val name: String,
+        val coverUrl: String,
+        val tracks: List<SpotifyTrackMeta>
+    )
+
+    private fun isSpotifyUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("open.spotify.com") ||
+            u.contains("play.spotify.com") ||
+            u.contains("spotify.link/") ||
+            u.contains("spotify.app.link/") ||
+            u.startsWith("spotify:")
+    }
+
+    private fun resolveRedirectsUrl(rawUrl: String): String {
+        var current = rawUrl.trim()
+        for (hop in 0 until 5) {
+            try {
+                val conn = URL(current).openConnection() as HttpURLConnection
+                conn.instanceFollowRedirects = false
+                conn.requestMethod = "GET"
+                conn.connectTimeout = 7000
+                conn.readTimeout = 7000
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                val code = conn.responseCode
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (code in 300..399 && !loc.isNullOrBlank()) {
+                    current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+                } else {
+                    break
+                }
+            } catch (_: Exception) {
+                break
+            }
+        }
+        return current
+    }
+
+    private fun parseSpotifyEntity(rawUrl: String): Pair<String, String>? {
+        val trimmed = rawUrl.trim()
+        val uriMatch = Regex("^spotify:(track|playlist|album):([a-zA-Z0-9]+)$", RegexOption.IGNORE_CASE).find(trimmed)
+        if (uriMatch != null) {
+            return uriMatch.groupValues[1].lowercase() to uriMatch.groupValues[2]
+        }
+        val url = if (trimmed.contains("spotify.link", ignoreCase = true) || trimmed.contains("spotify.app.link", ignoreCase = true)) {
+            resolveRedirectsUrl(trimmed)
+        } else trimmed
+        val m = Regex("open\\.spotify\\.com/(?:intl-[a-z0-9-]+/)?(?:embed/)?(track|playlist|album)/([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE).find(url)
+            ?: Regex("play\\.spotify\\.com/(track|playlist|album)/([a-zA-Z0-9]+)", RegexOption.IGNORE_CASE).find(url)
+        return m?.let { it.groupValues[1].lowercase() to it.groupValues[2] }
+    }
+
+    private fun fetchSpotifyEmbedEntity(type: String, id: String): JSONObject? {
+        val headers = mapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept-Language" to "en-US,en;q=0.9"
+        )
+        val html = httpGet("https://open.spotify.com/embed/$type/$id", headers, 10000) ?: return null
+        val m = Regex("""<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)).find(html)
+            ?: return null
+        return try {
+            val root = JSONObject(m.groupValues[1])
+            root.optJSONObject("props")
+                ?.optJSONObject("pageProps")
+                ?.optJSONObject("state")
+                ?.optJSONObject("data")
+                ?.optJSONObject("entity")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun extractBestSpotifyCover(obj: JSONObject?): String {
+        if (obj == null) return ""
+        val viImages = obj.optJSONObject("visualIdentity")?.optJSONArray("image")
+        if (viImages != null && viImages.length() > 0) {
+            var bestUrl = ""
+            var bestW = -1
+            for (i in 0 until viImages.length()) {
+                val im = viImages.optJSONObject(i) ?: continue
+                val u = im.optString("url", "")
+                val w = im.optInt("maxWidth", im.optInt("width", 0))
+                if (u.isNotBlank() && w >= bestW) { bestW = w; bestUrl = u }
+            }
+            if (bestUrl.isNotBlank()) return bestUrl
+        }
+        val sources = obj.optJSONObject("coverArt")?.optJSONArray("sources")
+            ?: obj.optJSONObject("albumOfTrack")?.optJSONObject("coverArt")?.optJSONArray("sources")
+        if (sources != null && sources.length() > 0) {
+            var bestUrl = ""
+            var bestW = -1
+            for (i in 0 until sources.length()) {
+                val s = sources.optJSONObject(i) ?: continue
+                val u = s.optString("url", "")
+                val w = s.optInt("width", 0)
+                if (u.isNotBlank() && w >= bestW) { bestW = w; bestUrl = u }
+            }
+            if (bestUrl.isNotBlank()) return bestUrl
+        }
+        return ""
+    }
+
+    private fun fetchSpotifyTrackMeta(trackId: String): SpotifyTrackMeta? {
+        val entity = fetchSpotifyEmbedEntity("track", trackId)
+        if (entity != null) {
+            val title = entity.optString("name", "").ifBlank { entity.optString("title", "") }.trim()
+            val artistsArr = entity.optJSONArray("artists")
+            val artistList = ArrayList<String>()
+            if (artistsArr != null) {
+                for (i in 0 until artistsArr.length()) {
+                    val aName = artistsArr.optJSONObject(i)?.optString("name", "")?.trim().orEmpty()
+                    if (aName.isNotEmpty()) artistList.add(aName)
+                }
+            }
+            val artist = if (artistList.isNotEmpty()) artistList.joinToString(", ")
+            else entity.optString("subtitle", "").replace("\u00A0", " ").trim()
+            val durSec = (entity.optLong("duration", 0L) / 1000L).toInt().coerceAtLeast(0)
+            val cover = extractBestSpotifyCover(entity)
+            if (title.isNotEmpty()) {
+                return SpotifyTrackMeta(title = title, artist = artist, album = "", coverUrl = cover, durationSec = durSec, trackId = trackId)
+            }
+        }
+        // Fallback via public Spotify oEmbed endpoint
+        val trackUrl = "https://open.spotify.com/track/$trackId"
+        val oembedRaw = httpGet("https://open.spotify.com/oembed?url=${urlEnc(trackUrl)}", emptyMap(), 8000)
+        if (oembedRaw != null) {
+            try {
+                val o = JSONObject(oembedRaw)
+                val rawTitle = o.optString("title", "").trim()
+                val thumb = o.optString("thumbnail_url", "").trim()
+                if (rawTitle.isNotEmpty()) {
+                    return SpotifyTrackMeta(title = rawTitle, artist = "", album = "", coverUrl = thumb, durationSec = 0, trackId = trackId)
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun fetchSpotifyCollection(type: String, id: String): SpotifyCollectionMeta? {
+        val entity = fetchSpotifyEmbedEntity(type, id) ?: return null
+        val name = entity.optString("name", "").ifBlank { entity.optString("title", "") }.trim()
+            .ifEmpty { if (type == "album") "Spotify album" else "Spotify playlist" }
+        val colCover = extractBestSpotifyCover(entity)
+        val albumName = if (type == "album") name else ""
+        val list = entity.optJSONArray("trackList") ?: return null
+        val tracks = ArrayList<SpotifyTrackMeta>()
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            val tTitle = item.optString("title", "").ifBlank { item.optString("name", "") }.trim()
+            if (tTitle.isEmpty()) continue
+            val tArtist = item.optString("subtitle", "").replace("\u00A0", " ").trim()
+            val tDur = (item.optLong("duration", 0L) / 1000L).toInt().coerceAtLeast(0)
+            val uri = item.optString("uri", "")
+            val tid = Regex("spotify:track:([a-zA-Z0-9]+)").find(uri)?.groupValues?.get(1).orEmpty()
+            tracks.add(
+                SpotifyTrackMeta(
+                    title = tTitle,
+                    artist = tArtist,
+                    album = albumName,
+                    coverUrl = if (type == "album") colCover else "",
+                    durationSec = tDur,
+                    trackId = tid
+                )
+            )
+        }
+        if (tracks.isEmpty()) return null
+        return SpotifyCollectionMeta(name = name, coverUrl = colCover, tracks = tracks)
+    }
+
+    private fun downloadImageToFile(imgUrl: String, destFile: File): Boolean {
+        if (imgUrl.isBlank()) return false
+        return try {
+            val conn = URL(imgUrl).openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 8000
+            conn.readTimeout = 10000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Android) Pulse/2.0")
+            val code = conn.responseCode
+            if (code !in 200..299) { conn.disconnect(); return false }
+            val tmpRaw = File(destFile.parentFile, "sp_raw_cover.img")
+            conn.inputStream.use { inp -> tmpRaw.outputStream().use { out -> inp.copyTo(out) } }
+            conn.disconnect()
+            val ok = cropImageToSquareJpeg(tmpRaw, destFile)
+            if (tmpRaw.exists()) tmpRaw.delete()
+            ok
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun importFromSpotifyMeta(meta: SpotifyTrackMeta): JSONObject {
+        val token = "imp_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val stageDir = File(stagingRoot, token).apply { mkdirs() }
+        return try {
+            ensureYoutubeDlInit()
+            val cleanQueryBase = listOf(meta.artist, meta.title).filter { it.isNotBlank() }.joinToString(" - ")
+            val attempts = listOf(
+                Triple("ytsearch1:$cleanQueryBase official audio", "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/18/best", "youtube:player_client=android_vr,tv_embedded"),
+                Triple("ytsearch1:$cleanQueryBase", "bestaudio[ext=m4a]/bestaudio/18/best", "youtube:player_client=ios,android"),
+                Triple("ytsearch1:${meta.title} ${meta.artist}".trim(), "bestaudio/18/best", null)
+            )
+            var lastErr: Exception? = null
+            for ((idx, attempt) in attempts.withIndex()) {
+                try {
+                    runYtDlpAttempt(attempt.first, stageDir, attempt.second, attempt.third)
+                    lastErr = null
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
+                    if (idx == 0) updateYoutubeDlOnce()
+                }
+            }
+            if (lastErr != null) throw lastErr
+
+            val files = stageDir.listFiles()?.filter { it.isFile } ?: emptyList()
+            var hasAudio = false
+            var audioName: String? = null
+            val audioCandidates = files.filter { it.extension.lowercase() in audioExts && it.length() > 1024 }
+            val chosenAudio = audioCandidates.firstOrNull { it.extension.equals("mp3", ignoreCase = true) }
+                ?: audioCandidates.maxByOrNull { it.length() }
+            chosenAudio?.let { af ->
+                val destName = "audio.${af.extension.lowercase()}"
+                val dest = File(stageDir, destName)
+                if (af.absolutePath != dest.absolutePath) af.renameTo(dest)
+                hasAudio = true
+                audioName = destName
+            }
+            if (!hasAudio) {
+                stageDir.deleteRecursively()
+                return JSONObject().put("error", "Nepodařilo se najít audio pro „${meta.title}“.")
+            }
+
+            // Prefer official high-res square Spotify cover art, fallback to YouTube thumbnail
+            var hasCover = false
+            var coverPreviewUrl: String? = null
+            val squareDest = File(stageDir, "cover.jpg")
+            var spCoverUrl = meta.coverUrl
+            if (spCoverUrl.isBlank() && meta.trackId.isNotBlank()) {
+                spCoverUrl = fetchSpotifyTrackMeta(meta.trackId)?.coverUrl.orEmpty()
+            }
+            if (spCoverUrl.isNotBlank() && downloadImageToFile(spCoverUrl, squareDest)) {
+                hasCover = true
+                coverPreviewUrl = "/api/staging/$token/cover.jpg"
+            } else {
+                files.firstOrNull { it.extension.lowercase() in coverExts }?.let { cf ->
+                    val finalName = if (cropImageToSquareJpeg(cf, squareDest)) {
+                        "cover.jpg"
+                    } else {
+                        val fb = "cover.${cf.extension.lowercase()}"
+                        val fbDest = File(stageDir, fb)
+                        if (cf.absolutePath != fbDest.absolutePath) cf.renameTo(fbDest)
+                        fb
+                    }
+                    hasCover = true
+                    coverPreviewUrl = "/api/staging/$token/$finalName"
+                }
+            }
+
+            var lyrics = ""
+            var lyricsSynced = false
+            if (meta.title.isNotBlank()) {
+                findSongLyrics(meta.title, meta.artist, meta.album, meta.durationSec)?.let { lrc ->
+                    lyrics = lrc.optString("lyrics", "")
+                    lyricsSynced = lrc.optBoolean("synced", false)
+                }
+            }
+
+            JSONObject()
+                .put("token", token)
+                .put("title", meta.title)
+                .put("artist", meta.artist)
+                .put("album", meta.album)
+                .put("lyrics", lyrics)
+                .put("lyricsSynced", lyricsSynced)
+                .put("hasAudio", true)
+                .put("audioName", audioName ?: JSONObject.NULL)
+                .put("hasCover", hasCover)
+                .put("coverPreviewUrl", coverPreviewUrl ?: JSONObject.NULL)
+        } catch (e: Exception) {
+            stageDir.deleteRecursively()
+            JSONObject().put("error", "Spotify import se nezdařil: ${e.message ?: "neznámá chyba"}")
+        }
+    }
 
     private fun normalizeYtUrl(rawUrl: String): String {
         val m = Regex("(?:v=|youtu\\.be/)([a-zA-Z0-9_-]{11})").find(rawUrl)
@@ -768,6 +1063,17 @@ class LocalAppServer(private val appContext: Context) {
     }
 
     private fun importFromYoutubeUrl(url: String): JSONObject {
+        if (isSpotifyUrl(url)) {
+            val parsed = parseSpotifyEntity(url)
+                ?: return JSONObject().put("error", "Neplatný Spotify odkaz. Zadej odkaz na skladbu (open.spotify.com/track/...).")
+            if (parsed.first == "playlist" || parsed.first == "album") {
+                return JSONObject().put("error", "Toto je Spotify ${if (parsed.first == "album") "album" else "playlist"} – pro stažení celého seznamu použij „Stáhnout playlist“ v záložce Playlisty.")
+            }
+            val spMeta = fetchSpotifyTrackMeta(parsed.second)
+                ?: return JSONObject().put("error", "Nepodařilo se načíst informace o skladbě ze Spotify.")
+            return importFromSpotifyMeta(spMeta)
+        }
+
         val token = "imp_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
         val stageDir = File(stagingRoot, token).apply { mkdirs() }
         return try {
@@ -931,6 +1237,104 @@ class LocalAppServer(private val appContext: Context) {
         pool.execute {
             try {
                 ensureYoutubeDlInit()
+
+                // Support Spotify Playlists & Albums directly!
+                if (isSpotifyUrl(url)) {
+                    val parsed = parseSpotifyEntity(url)
+                        ?: throw IOException("Neplatný Spotify odkaz.")
+                    if (parsed.first != "playlist" && parsed.first != "album") {
+                        throw IOException("Toto je jednotlivá Spotify skladba – vlož ji přes „Přidat písničku“.")
+                    }
+                    val spCol = fetchSpotifyCollection(parsed.first, parsed.second)
+                        ?: throw IOException("Nepodařilo se načíst skladby ze Spotify (ujisti se, že je playlist veřejný).")
+                    val finalPlName = customName.ifBlank { spCol.name }
+                    plImportName = finalPlName
+                    plImportTotal = spCol.tracks.size
+
+                    val plId = "pl_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+                    synchronized(jsonLock) {
+                        val pls = readJsonArray(playlistsJsonFile)
+                        val newPl = JSONObject()
+                            .put("id", plId)
+                            .put("name", finalPlName)
+                            .put("songIds", JSONArray())
+                            .put("createdAt", System.currentTimeMillis())
+                        val updatedPls = JSONArray()
+                        updatedPls.put(newPl)
+                        for (i in 0 until pls.length()) updatedPls.put(pls.get(i))
+                        playlistsJsonFile.writeText(updatedPls.toString(), StandardCharsets.UTF_8)
+                    }
+
+                    for ((idx, tr) in spCol.tracks.withIndex()) {
+                        plImportCurrent = idx + 1
+                        plImportCurrentTitle = if (tr.artist.isNotBlank()) "${tr.artist} – ${tr.title}" else tr.title
+
+                        var existingId: String? = null
+                        synchronized(jsonLock) {
+                            val songs = readJsonArray(songsJsonFile)
+                            val normEntry = tr.title.lowercase().replace(Regex("[^a-z0-9]+"), "")
+                            for (k in 0 until songs.length()) {
+                                val s = songs.getJSONObject(k)
+                                val normS = s.optString("title", "").lowercase().replace(Regex("[^a-z0-9]+"), "")
+                                if (normEntry.length >= 4 && normEntry == normS && !s.isNull("audioFile")) {
+                                    existingId = s.optString("id")
+                                    break
+                                }
+                            }
+                        }
+                        if (existingId != null) {
+                            addSongIdToPlaylist(plId, existingId!!)
+                            plImportSkipped++
+                            continue
+                        }
+
+                        val imported = importFromSpotifyMeta(tr)
+                        if (imported.has("error") || !imported.optBoolean("hasAudio", false)) {
+                            plImportFailed++
+                            continue
+                        }
+                        val token = imported.optString("token", "")
+                        val songId = "song_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+                        val songDir = File(dataDir, songId).apply { mkdirs() }
+                        val stageDir = File(stagingRoot, token)
+                        var audioUrl: Any = JSONObject.NULL
+                        var coverUrl: Any = JSONObject.NULL
+                        if (stageDir.exists()) {
+                            stageDir.listFiles()?.firstOrNull { it.name.startsWith("audio.") }?.let { af ->
+                                af.copyTo(File(songDir, af.name), overwrite = true)
+                                audioUrl = "/data/$songId/${af.name}"
+                            }
+                            stageDir.listFiles()?.firstOrNull { it.name.startsWith("cover.") }?.let { cf ->
+                                cf.copyTo(File(songDir, cf.name), overwrite = true)
+                                coverUrl = "/data/$songId/${cf.name}"
+                            }
+                            stageDir.deleteRecursively()
+                        }
+                        val newSong = JSONObject()
+                            .put("id", songId)
+                            .put("title", imported.optString("title", tr.title).ifBlank { tr.title })
+                            .put("artist", imported.optString("artist", tr.artist))
+                            .put("album", imported.optString("album", tr.album))
+                            .put("lyrics", imported.optString("lyrics", ""))
+                            .put("audioFile", audioUrl)
+                            .put("coverFile", coverUrl)
+                            .put("createdAt", System.currentTimeMillis())
+
+                        synchronized(jsonLock) {
+                            val arr = readJsonArray(songsJsonFile)
+                            val updated = JSONArray()
+                            updated.put(newSong)
+                            for (k in 0 until arr.length()) updated.put(arr.get(k))
+                            songsJsonFile.writeText(updated.toString(), StandardCharsets.UTF_8)
+                        }
+                        addSongIdToPlaylist(plId, songId)
+                        plImportDownloaded++
+                    }
+                    plImportCurrentTitle = "Hotovo"
+                    plImportState = "done"
+                    return@execute
+                }
+
                 val listReq = YoutubeDLRequest(url).apply {
                     addOption("--flat-playlist")
                     addOption("--dump-single-json")

@@ -47,7 +47,7 @@ class BackgroundWebView(context: Context) : WebView(context) {
     var keepAliveForAudio: Boolean = false
 
     override fun onWindowVisibilityChanged(visibility: Int) {
-        if (visibility != View.GONE && keepAliveForAudio) {
+        if (keepAliveForAudio) {
             super.onWindowVisibilityChanged(View.VISIBLE)
         } else {
             super.onWindowVisibilityChanged(visibility)
@@ -90,6 +90,20 @@ class MainActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    if (isAudioPlaying && ::webView.isInitialized) {
+                        mainHandler.removeCallbacks(sleepWebViewRunnable)
+                        webView.keepAliveForAudio = true
+                        webView.onResume()
+                        webView.resumeTimers()
+                        webView.applyRealWindowVisibility(true)
+                        if (webReady) {
+                            runOnUiThread {
+                                if (::webView.isInitialized && webReady) {
+                                    webView.evaluateJavascript("window.handleAndroidScreenOff && window.handleAndroidScreenOff();", null)
+                                }
+                            }
+                        }
+                    }
                     pushBackgroundModeToWeb(true)
                     if (!isAudioPlaying) scheduleWebViewSleepIfIdle()
                 }
@@ -323,16 +337,25 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         isActivityVisible = false
-        pushBackgroundModeToWeb(true)
-        if (isAudioPlaying) {
+        if (isAudioPlaying && ::webView.isInitialized) {
+            mainHandler.removeCallbacks(sleepWebViewRunnable)
             webView.keepAliveForAudio = true
-        } else {
+            webView.onResume()
+            webView.resumeTimers()
+            webView.applyRealWindowVisibility(true)
+            if (webReady) {
+                webView.evaluateJavascript("window.handleAndroidScreenOff && window.handleAndroidScreenOff();", null)
+            }
+        }
+        pushBackgroundModeToWeb(true)
+        if (!isAudioPlaying) {
             scheduleWebViewSleepIfIdle()
         }
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(sleepWebViewRunnable)
+        if (::webView.isInitialized) webView.keepAliveForAudio = false
         MusicForegroundService.onMediaAction = null
         MusicForegroundService.onSeekTo = null
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}

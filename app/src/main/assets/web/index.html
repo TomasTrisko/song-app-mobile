@@ -247,12 +247,65 @@
           <div class="setting-row" id="rowVisualizerMode">
             <div class="setting-info">
               <div class="setting-title">Audio vizualizér</div>
-              <div class="setting-desc">Kde má vizualizér reagovat na hudbu.</div>
+              <div class="setting-desc">Kde mají animace a vlny reagovat na hudbu.</div>
             </div>
             <button type="button" class="custom-select-btn compact" id="setVisualizerModeTrigger">
               <span id="setVisualizerModeLabel">Pozadí</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </button>
+          </div>
+          <div class="setting-row" id="rowVisualizerStyle">
+            <div class="setting-info">
+              <div class="setting-title">Styl animace pozadí</div>
+              <div class="setting-desc">Vzhled vln a efektů na pozadí i ve Fullscreen Lyrics.</div>
+            </div>
+            <button type="button" class="custom-select-btn compact" id="setVisualizerStyleTrigger">
+              <span id="setVisualizerStyleLabel">Plynulé vlny</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+          </div>
+          <div class="setting-row" id="rowVisualizerFps">
+            <div class="setting-info">
+              <div class="setting-title">Framerate animací / vln</div>
+              <div class="setting-desc">Rychlost překreslování vln (nižší = šetří baterii, 60–120 FPS = max plynulost).</div>
+            </div>
+            <button type="button" class="custom-select-btn compact" id="setVisualizerFpsTrigger">
+              <span id="setVisualizerFpsLabel">30 FPS</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+          </div>
+          <div class="cover-grad-box" id="coverGradientCard">
+            <div class="cover-grad-top">
+              <div>
+                <div class="setting-title">Gradient z cover artu</div>
+                <div class="setting-desc">Vyber 2 barvy z obalu skladby pro gradient celé aplikace, nebo nech automaticky.</div>
+              </div>
+              <span class="cover-grad-badge" id="coverGradModeBadge">Automaticky</span>
+            </div>
+            <div class="cover-grad-song" id="coverGradSongBox">
+              <div class="cover-grad-thumb" id="coverGradThumb"></div>
+              <div class="cover-grad-song-meta">
+                <div class="cover-grad-song-title ellipsis" id="coverGradSongTitle">Žádná skladba s obalem</div>
+                <div class="cover-grad-song-sub ellipsis" id="coverGradSongSub">Pusť písničku pro načtení barev z coveru</div>
+              </div>
+            </div>
+            <div class="cover-palette-grid" id="coverPaletteSwatches"></div>
+            <div class="grad-slots-row">
+              <button type="button" class="grad-slot active" id="gradSlot1" data-grad-slot="0">
+                <span class="grad-slot-dot" id="gradSlot1Dot"></span>
+                <span class="grad-slot-lbl">Barva 1</span>
+              </button>
+              <div class="grad-preview-bar" id="gradPreviewBar"></div>
+              <button type="button" class="grad-slot" id="gradSlot2" data-grad-slot="1">
+                <span class="grad-slot-dot" id="gradSlot2Dot"></span>
+                <span class="grad-slot-lbl">Barva 2</span>
+              </button>
+            </div>
+            <div class="grad-actions-row">
+              <button type="button" class="btn btn-primary btn-xs" id="gradSaveGlobalBtn">Pro celou appku</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="gradSaveSongBtn">Pro tuto píseň</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="gradResetAutoBtn">Automaticky</button>
+            </div>
           </div>
           <div class="setting-row">
             <div class="setting-info">
@@ -782,11 +835,11 @@
         </button>
       </div>
       <form id="playlistImportForm" class="sheet-body">
-        <div class="setting-desc">Vlož odkaz na playlist z YouTube nebo YouTube Music. Aplikace stáhne všechny skladby jako MP3 se čtvercovým coverem a lyrics a rovnou je uloží do nového playlistu.</div>
+        <div class="setting-desc">Vlož odkaz na playlist nebo album z YouTube, YouTube Music nebo Spotify. Aplikace stáhne skladby jako MP3 se čtvercovým coverem a lyrics a rovnou je uloží do nového playlistu.</div>
         <button type="button" class="clipboard-pill" id="pasteClipboardPlBtn" style="display:none;"></button>
         <label class="form-field">
-          <span>Odkaz na playlist *</span>
-          <input type="url" id="plImportUrlInput" required placeholder="https://music.youtube.com/playlist?list=..." />
+          <span>Odkaz na playlist / album *</span>
+          <input type="url" id="plImportUrlInput" required placeholder="https://open.spotify.com/playlist/... nebo YouTube" />
         </label>
         <label class="form-field">
           <span>Vlastní název playlistu (nepovinné)</span>
@@ -884,10 +937,10 @@
       </div>
       <form id="songForm" class="sheet-body">
         <div class="url-import-box" id="urlImportBox">
-          <div class="setting-title">Import z YouTube / YT Music odkazu</div>
+          <div class="setting-title">Import z YouTube / YT Music / Spotify odkazu</div>
           <button type="button" class="clipboard-pill" id="pasteClipboardSongBtn" style="display:none;"></button>
           <div class="import-row">
-            <input type="url" id="importUrlInput" placeholder="https://music.youtube.com/watch?v=..." />
+            <input type="url" id="importUrlInput" placeholder="https://open.spotify.com/track/... nebo YouTube" />
             <button type="button" class="btn btn-primary btn-sm" id="importUrlBtn">Načíst</button>
           </div>
           <div id="importStatus" class="import-status" style="display:none;"></div>
