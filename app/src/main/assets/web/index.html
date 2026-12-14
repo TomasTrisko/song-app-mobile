@@ -977,10 +977,10 @@
         <div class="form-field">
           <div class="lyrics-field-head">
             <span>Nálady / tagy</span>
-            <select id="smartPlMoodMode" class="mini-select">
-              <option value="any">Aspoň jedna (NEBO)</option>
-              <option value="all">Všechny (A)</option>
-            </select>
+            <button type="button" class="custom-select-btn compact" id="smartPlMoodModeTrigger">
+              <span id="smartPlMoodModeLabel">Aspoň jedna (NEBO)</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
           </div>
           <div class="mood-picker-chips" id="smartPlMoodPicker"></div>
         </div>
@@ -995,15 +995,13 @@
           </label>
         </div>
         <div class="form-row-2">
-          <label class="form-field">
+          <div class="form-field">
             <span>Řazení</span>
-            <select id="smartPlSortInput" class="mini-select" style="width:100%;padding:10px;">
-              <option value="newest">Nejnovější</option>
-              <option value="top">Nejhranější první</option>
-              <option value="recent">Nedávno hrané</option>
-              <option value="title">Název A–Z</option>
-            </select>
-          </label>
+            <button type="button" class="custom-select-btn" id="smartPlSortTrigger" style="width:100%;justify-content:space-between;padding:10px 12px;">
+              <span id="smartPlSortLabel" class="ellipsis">Nejnovější</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+          </div>
           <label class="form-field">
             <span>Max. skladeb (0 = vše)</span>
             <input type="number" id="smartPlLimitInput" min="0" max="500" value="0" />
@@ -1082,14 +1080,13 @@
             <span>6místný PIN z PC</span>
             <input type="text" id="syncPinInput" inputmode="numeric" maxlength="10" placeholder="123456" />
           </label>
-          <label class="form-field">
+          <div class="form-field">
             <span>Režim synchronizace</span>
-            <select id="syncModeSelect" class="mini-select" style="width:100%;padding:10px;">
-              <option value="merge">Sloučit obousměrně (PC ↔ Mobil)</option>
-              <option value="pc_to_mobile">Jen z PC → Mobil</option>
-              <option value="mobile_to_pc">Jen z Mobilu → PC</option>
-            </select>
-          </label>
+            <button type="button" class="custom-select-btn" id="syncModeTrigger" style="width:100%;justify-content:space-between;padding:10px 12px;">
+              <span id="syncModeLabel" class="ellipsis">Sloučit obousměrně</span>
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </button>
+          </div>
         </div>
 
         <div id="syncPreviewBox" class="smart-pl-preview" style="display:none;"></div>

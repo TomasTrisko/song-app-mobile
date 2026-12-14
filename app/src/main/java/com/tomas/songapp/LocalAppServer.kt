@@ -2970,14 +2970,14 @@ class LocalAppServer(private val appContext: Context) {
         // 1. Deezer API (BPM + genre)
         try {
             val dzQ = if (cleanArtist.isNotEmpty()) "$cleanArtist $cleanTitle" else cleanTitle
-            val dzRaw = httpGet("https://api.deezer.com/search?q=${urlEnc(dzQ)}&limit=3", null, 7000)
+            val dzRaw = httpGet("https://api.deezer.com/search?q=${urlEnc(dzQ)}&limit=3", emptyMap(), 7000)
             if (dzRaw != null) {
                 val data = JSONObject(dzRaw).optJSONArray("data")
                 if (data != null && data.length() > 0) {
                     val first = data.getJSONObject(0)
                     val trackId = first.optLong("id", 0L)
                     if (trackId > 0L) {
-                        val trRaw = httpGet("https://api.deezer.com/track/$trackId", null, 7000)
+                        val trRaw = httpGet("https://api.deezer.com/track/$trackId", emptyMap(), 7000)
                         if (trRaw != null) {
                             val trObj = JSONObject(trRaw)
                             val b = trObj.optDouble("bpm", 0.0)
@@ -2988,7 +2988,7 @@ class LocalAppServer(private val appContext: Context) {
                             val albId = trObj.optJSONObject("album")?.optLong("id", 0L)
                                 ?: first.optJSONObject("album")?.optLong("id", 0L) ?: 0L
                             if (albId > 0L) {
-                                val alRaw = httpGet("https://api.deezer.com/album/$albId", null, 6000)
+                                val alRaw = httpGet("https://api.deezer.com/album/$albId", emptyMap(), 6000)
                                 if (alRaw != null) {
                                     val gArr = JSONObject(alRaw).optJSONObject("genres")?.optJSONArray("data")
                                     if (gArr != null) {
@@ -3065,7 +3065,7 @@ class LocalAppServer(private val appContext: Context) {
         if (rawTags.size < 2) {
             try {
                 val itQ = if (cleanArtist.isNotEmpty()) "$cleanArtist $cleanTitle" else cleanTitle
-                val itRaw = httpGet("https://itunes.apple.com/search?term=${urlEnc(itQ)}&entity=song&limit=2", null, 6000)
+                val itRaw = httpGet("https://itunes.apple.com/search?term=${urlEnc(itQ)}&entity=song&limit=2", emptyMap(), 6000)
                 if (itRaw != null) {
                     val res = JSONObject(itRaw).optJSONArray("results")
                     if (res != null && res.length() > 0) {

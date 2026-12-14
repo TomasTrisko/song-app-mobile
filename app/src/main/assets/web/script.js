@@ -109,6 +109,21 @@ const SELECT_OPTIONS = {
     { value: "only", label: "Jen překlad", sub: "Zobrazí pouze přeložené řádky" },
     { value: "original", label: "Originál", sub: "Ponechá originál s rychlým přepnutím" },
   ],
+  smartMoodMode: [
+    { value: "any", label: "Aspoň jedna (NEBO)", sub: "Skladba má alespoň jednu vybranou náladu" },
+    { value: "all", label: "Všechny vybrané (A)", sub: "Skladba musí mít všechny vybrané nálady" },
+  ],
+  smartSortBy: [
+    { value: "newest", label: "Nejnovější", sub: "Podle data přidání" },
+    { value: "top", label: "Nejhranější první", sub: "Podle odposlouchaných minut" },
+    { value: "recent", label: "Nedávno hrané", sub: "Naposledy přehrané nahoře" },
+    { value: "title", label: "Název A–Z", sub: "Abecedně podle názvu" },
+  ],
+  syncMode: [
+    { value: "merge", label: "Sloučit obousměrně", sub: "PC ↔ Mobil (stáhne i nahraje chybějící + sloučí tagy/BPM/statistiky)" },
+    { value: "pc_to_mobile", label: "Jen z PC → Mobil", sub: "Stáhne nové skladby z PC do mobilu + sloučí metadata" },
+    { value: "mobile_to_pc", label: "Jen z Mobilu → PC", sub: "Nahraje nové skladby z mobilu na PC + sloučí metadata" },
+  ],
 };
 
 const PATCH_NOTES = [
@@ -266,6 +281,9 @@ const state = {
   quickMoodSongId: null,
   modalSelectedMoods: [],
   smartModalMoods: [],
+  smartModalMoodMode: "any",
+  smartModalSortBy: "newest",
+  syncMode: "merge",
   quickSelectedMoods: [],
   upNextQueue: [],
   shuffleHistory: [],
@@ -1665,7 +1683,7 @@ async function previewPcSync() {
 
 async function startPcSync() {
   const { url, pin } = getSyncUrlAndPin();
-  const mode = $("syncModeSelect").value || "merge";
+  const mode = state.syncMode || "merge";
   if (!url || !pin) { showToast("Zadej adresu PC i 6místný PIN.", true); return; }
   state.settings.syncPcUrl = url; state.settings.syncPin = pin; saveSettings(true);
   $("syncStartBtn").disabled = true; $("syncStartBtn").textContent = "Spouštím...";
@@ -4486,12 +4504,12 @@ async function startAutoTagAll() {
 function readSmartRulesFromForm() {
   return {
     moods: [...state.smartModalMoods],
-    moodMode: $("smartPlMoodMode").value || "any",
+    moodMode: state.smartModalMoodMode || "any",
     artistQuery: $("smartPlArtistInput").value.trim(),
     minPlays: Math.max(0, Number($("smartPlMinPlaysInput").value || 0)),
     minBpm: Math.max(0, Number($("smartPlMinBpmInput").value || 0)),
     maxBpm: Math.max(0, Number($("smartPlMaxBpmInput").value || 0)),
-    sortBy: $("smartPlSortInput").value || "newest",
+    sortBy: state.smartModalSortBy || "newest",
     limit: Math.max(0, Number($("smartPlLimitInput").value || 0)),
     favoriteOnly: Boolean($("smartPlFavOnly").checked),
     hasLyrics: Boolean($("smartPlHasLyrics").checked),
@@ -4510,12 +4528,14 @@ function openSmartPlaylistSheet(plId = null) {
   $("smartPlModalTitle").textContent = pl ? "Upravit chytrý playlist" : "Nový chytrý playlist";
   $("smartPlNameInput").value = pl?.name || "";
   state.smartModalMoods = Array.isArray(r.moods) ? [...r.moods] : [];
-  $("smartPlMoodMode").value = r.moodMode || "any";
+  state.smartModalMoodMode = r.moodMode || "any";
+  state.smartModalSortBy = r.sortBy || "newest";
+  $("smartPlMoodModeLabel").textContent = optionLabel("smartMoodMode", state.smartModalMoodMode);
+  $("smartPlSortLabel").textContent = optionLabel("smartSortBy", state.smartModalSortBy);
   $("smartPlArtistInput").value = r.artistQuery || "";
   $("smartPlMinPlaysInput").value = Number(r.minPlays || 0);
   $("smartPlMinBpmInput").value = Number(r.minBpm || 0);
   $("smartPlMaxBpmInput").value = Number(r.maxBpm || 0);
-  $("smartPlSortInput").value = r.sortBy || "newest";
   $("smartPlLimitInput").value = Number(r.limit || 0);
   $("smartPlFavOnly").checked = Boolean(r.favoriteOnly);
   $("smartPlHasLyrics").checked = Boolean(r.hasLyrics);
@@ -5028,8 +5048,28 @@ on("smartPlMoodPicker", "click", (e) => {
   renderMoodPickerChips("smartPlMoodPicker", state.smartModalMoods);
   updateSmartPlaylistPreview();
 });
-["smartPlMoodMode", "smartPlArtistInput", "smartPlMinPlaysInput", "smartPlMinBpmInput", "smartPlMaxBpmInput", "smartPlSortInput", "smartPlLimitInput", "smartPlFavOnly", "smartPlHasLyrics"].forEach((id) => {
+["smartPlArtistInput", "smartPlMinPlaysInput", "smartPlMinBpmInput", "smartPlMaxBpmInput", "smartPlLimitInput", "smartPlFavOnly", "smartPlHasLyrics"].forEach((id) => {
   on(id, "input", updateSmartPlaylistPreview); on(id, "change", updateSmartPlaylistPreview);
+});
+on("smartPlMoodModeTrigger", "click", () => {
+  openCustomSelect("Způsob shody nálad", SELECT_OPTIONS.smartMoodMode, state.smartModalMoodMode || "any", (val) => {
+    state.smartModalMoodMode = val;
+    $("smartPlMoodModeLabel").textContent = optionLabel("smartMoodMode", val);
+    updateSmartPlaylistPreview();
+  });
+});
+on("smartPlSortTrigger", "click", () => {
+  openCustomSelect("Řazení chytrého playlistu", SELECT_OPTIONS.smartSortBy, state.smartModalSortBy || "newest", (val) => {
+    state.smartModalSortBy = val;
+    $("smartPlSortLabel").textContent = optionLabel("smartSortBy", val);
+    updateSmartPlaylistPreview();
+  });
+});
+on("syncModeTrigger", "click", () => {
+  openCustomSelect("Režim synchronizace", SELECT_OPTIONS.syncMode, state.syncMode || "merge", (val) => {
+    state.syncMode = val;
+    $("syncModeLabel").textContent = optionLabel("syncMode", val);
+  });
 });
 
 on("startAutoTagAllBtn", "click", startAutoTagAll);

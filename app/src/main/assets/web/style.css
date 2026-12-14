@@ -1321,6 +1321,13 @@ body.keyboard-open .sheet-body {
 }
 .mood-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text-light); }
 .inline-check { display: inline-flex; align-items: center; gap: 7px; font-size: 0.82rem; color: var(--text-secondary); cursor: pointer; }
+.inline-check input[type="checkbox"] {
+  -webkit-appearance: none; appearance: none; width: 18px; height: 18px; border-radius: 5px;
+  background: var(--bg-input); border: 1.5px solid var(--border-strong); cursor: pointer; position: relative; flex-shrink: 0;
+}
+.inline-check input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.45); }
+.inline-check input[type="checkbox"]:checked::after { content: ""; position: absolute; left: 5px; top: 2px; width: 5px; height: 9px; border: solid #fff; border-width: 0 2.2px 2.2px 0; transform: rotate(45deg); }
+.form-field input[type="number"], .import-row input[type="number"] { color-scheme: dark; font-variant-numeric: tabular-nums; }
 .mini-select {
   background: var(--bg-input); border: 1px solid var(--border);
   border-radius: var(--radius-sm); color: var(--text-primary);
