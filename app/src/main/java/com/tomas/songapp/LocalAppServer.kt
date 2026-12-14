@@ -3,6 +3,9 @@ package com.tomas.songapp
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONArray
@@ -780,27 +783,35 @@ class LocalAppServer(private val appContext: Context) {
             return
         }
 
-        // Auto-Tag & BPM (MusicBrainz + Deezer BPM + iTunes)
+        // Auto-Tag & BPM (MusicBrainz + Deezer BPM + iTunes + Native Audio DSP)
         if (m == "POST" && p == "/api/auto-tag") {
             val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
             val sid = body.optString("songId", "").trim()
             var title = body.optString("title", "").trim()
             var artist = body.optString("artist", "").trim()
-            if (title.isEmpty() && sid.isNotEmpty()) {
+            var audioFileObj: File? = null
+            if (sid.isNotEmpty()) {
                 synchronized(jsonLock) {
                     val arr = readJsonArray(songsJsonFile)
                     for (i in 0 until arr.length()) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") == sid) {
-                            title = s.optString("title", "")
-                            artist = s.optString("artist", "")
+                            if (title.isEmpty()) {
+                                title = s.optString("title", "")
+                                artist = s.optString("artist", "")
+                            }
+                            val af = s.optString("audioFile", "").trim()
+                            if (af.isNotEmpty() && af != "null") {
+                                val f = File(appContext.filesDir, af.removePrefix("/"))
+                                if (f.exists() && f.isFile) audioFileObj = f
+                            }
                             break
                         }
                     }
                 }
             }
             if (title.isEmpty()) { sendError(out, 400, "Chybí název písničky"); return }
-            val res = findSongMoodsAndBpm(title, artist, false)
+            val res = findSongMoodsAndBpm(title, artist, false, audioFileObj)
             if (sid.isNotEmpty() && body.optBoolean("save", false)) {
                 val overwrite = body.optBoolean("overwrite", false)
                 val foundMoods = res.optJSONArray("moods") ?: JSONArray()
@@ -2942,51 +2953,234 @@ class LocalAppServer(private val appContext: Context) {
         .put("failed", autoTagFailed)
         .put("error", autoTagError)
 
+    private fun cleanAutoTagPrimaryArtist(artist: String): String {
+        val a = artist.replace(Regex("\\s*-\\s*Topic$"), "").trim()
+        if (a.isEmpty()) return ""
+        val first = a.split(Regex("\\s*(?:,|;|&|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bwith\\b|/)\\s*", RegexOption.IGNORE_CASE))
+            .firstOrNull().orEmpty().trim()
+        return first.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
+    }
+
     private fun cleanAutoTagTitle(title: String): String {
-        var t = title.replace(
-            Regex("[\\(\\[][^\\)\\]]*(official|lyric|audio|video|hd|4k|visualizer|remaster|explicit|clean|slowed|reverb|sped\\s*up|nightcore|feat\\.?|ft\\.?)[^\\)\\]]*[\\)\\]]", RegexOption.IGNORE_CASE),
-            " "
-        )
-        t = t.replace(Regex("\\s+(feat\\.?|ft\\.?)\\s+.*$", RegexOption.IGNORE_CASE), "")
+        var t = title.replace(Regex("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]"), " ")
+        t = t.replace(Regex("\\s+(?:feat\\.?|ft\\.?|with)\\s+.*$", RegexOption.IGNORE_CASE), "")
+        t = t.split(Regex("\\s*[|｜]\\s*")).firstOrNull().orEmpty()
+        t = t.split(Regex("\\s+l\\s+")).firstOrNull().orEmpty()
         return t.replace(Regex("\\s+"), " ").trim()
     }
 
-    private fun findSongMoodsAndBpm(title: String, artist: String, respectRateLimit: Boolean): JSONObject {
-        val cleanTitle = cleanAutoTagTitle(title)
-        val cleanArtist = artist.replace(Regex("\\s*-\\s*Topic$"), "").trim()
-        if (cleanTitle.isEmpty()) {
-            return JSONObject().put("moods", JSONArray()).put("bpm", 0).put("rawTags", JSONArray()).put("source", "")
+    private data class LocalAudioFeatures(val bpm: Int, val rms: Double, val zcr: Double, val beatStrength: Double)
+
+    private fun analyzeLocalAudioFeatures(audioFile: File?): LocalAudioFeatures {
+        if (audioFile == null || !audioFile.exists() || !audioFile.isFile) return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(audioFile.absolutePath)
+            var trackIdx = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) { trackIdx = i; format = f; break }
+            }
+            if (trackIdx < 0 || format == null) return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
+            extractor.selectTrack(trackIdx)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
+            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
+            if (durationUs > 40_000_000L) {
+                extractor.seekTo(18_000_000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+            }
+
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val targetFrames = 1500 // ~35 sec at ~43 fps
+            val energyList = DoubleArray(targetFrames)
+            var frameCount = 0
+            var hopSize = maxOf(256, (sampleRate * 0.0232).toInt())
+            var hopAccSq = 0.0
+            var hopSamples = 0
+            var totalSq = 0.0
+            var totalSamples = 0L
+            var totalZcr = 0L
+            var prevS = 0
+
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var loops = 0
+
+            while (!outputDone && frameCount < targetFrames && loops < 6000) {
+                loops++
+                if (!inputDone) {
+                    val inIdx = codec.dequeueInputBuffer(5000)
+                    if (inIdx >= 0) {
+                        val buf = codec.getInputBuffer(inIdx)
+                        val sz = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                        if (sz < 0) {
+                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = codec.dequeueOutputBuffer(info, 5000)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val of = codec.outputFormat
+                    if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                        sampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        hopSize = maxOf(256, (sampleRate * 0.0232).toInt())
+                    }
+                    if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = maxOf(1, of.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                } else if (outIdx >= 0) {
+                    val buf = codec.getOutputBuffer(outIdx)
+                    if (buf != null && info.size > 0) {
+                        buf.position(info.offset)
+                        buf.limit(info.offset + info.size)
+                        val sb = buf.order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                        val ch = maxOf(1, channels)
+                        val totalShorts = sb.remaining()
+                        var idx = 0
+                        while (idx + ch <= totalShorts && frameCount < targetFrames) {
+                            var mono = 0
+                            for (c in 0 until ch) mono += sb.get(idx + c).toInt()
+                            mono /= ch
+                            idx += ch
+                            val v = mono / 32768.0
+                            hopAccSq += v * v
+                            totalSq += v * v
+                            totalSamples++
+                            if ((mono >= 0 && prevS < 0) || (mono < 0 && prevS >= 0)) totalZcr++
+                            prevS = mono
+                            hopSamples++
+                            if (hopSamples >= hopSize) {
+                                energyList[frameCount++] = Math.sqrt(hopAccSq / hopSamples)
+                                hopAccSq = 0.0
+                                hopSamples = 0
+                            }
+                        }
+                    }
+                    codec.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                }
+            }
+
+            if (frameCount < 100 || totalSamples < 1000L) return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
+            val rms = Math.sqrt(totalSq / totalSamples)
+            val zcr = totalZcr.toDouble() / totalSamples
+
+            val onset = DoubleArray(frameCount)
+            var onsetMean = 0.0
+            for (f in 1 until frameCount) {
+                val d = Math.log(1.0 + 20.0 * energyList[f]) - Math.log(1.0 + 20.0 * energyList[f - 1])
+                onset[f] = if (d > 0.0) d else 0.0
+                onsetMean += onset[f]
+            }
+            onsetMean /= frameCount
+            var onsetVar = 0.0
+            for (f in 0 until frameCount) {
+                val dv = onset[f] - onsetMean
+                onset[f] = dv
+                onsetVar += dv * dv
+            }
+            if (onsetVar < 1e-9) return LocalAudioFeatures(0, rms, zcr, 0.0)
+
+            val fps = sampleRate.toDouble() / hopSize
+            val minLag = Math.floor(fps * 60.0 / 185.0).toInt().coerceAtLeast(1)
+            val maxLag = minOf(frameCount / 2 - 1, Math.ceil(fps * 60.0 / 68.0).toInt())
+            var bestScore = -1.0
+            var bestLag = minLag
+            var rawMaxCorr = 0.0
+
+            for (lag in minLag..maxLag) {
+                var corr = 0.0
+                val cnt = frameCount - lag
+                for (f in 0 until cnt) corr += onset[f] * onset[f + lag]
+                val normCorr = (corr / cnt) / (onsetVar / frameCount)
+                if (normCorr > rawMaxCorr) rawMaxCorr = normCorr
+                val candBpm = 60.0 * fps / lag
+                val logDist = Math.log(candBpm / 118.0)
+                val prior = Math.exp(-0.5 * (logDist / 0.42) * (logDist / 0.42))
+                var harm = 0.0
+                if (lag * 2 < frameCount / 2) {
+                    var c2 = 0.0
+                    val cnt2 = frameCount - lag * 2
+                    for (f in 0 until cnt2) c2 += onset[f] * onset[f + lag * 2]
+                    harm = (c2 / cnt2) / (onsetVar / frameCount)
+                }
+                val score = (normCorr + 0.35 * maxOf(0.0, harm)) * prior
+                if (score > bestScore) { bestScore = score; bestLag = lag }
+            }
+            var bpm = Math.round(60.0 * fps / bestLag).toInt()
+            while (bpm in 1..71) bpm *= 2
+            while (bpm > 182) bpm = Math.round(bpm / 2.0).toInt()
+            return LocalAudioFeatures(bpm, rms, zcr, maxOf(0.0, rawMaxCorr))
+        } catch (_: Exception) {
+            return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
+        } finally {
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            try { extractor.release() } catch (_: Exception) {}
         }
+    }
+
+    private fun findSongMoodsAndBpm(
+        title: String,
+        artist: String,
+        respectRateLimit: Boolean,
+        audioFile: File? = null
+    ): JSONObject {
+        val cleanTitle = cleanAutoTagTitle(title).ifEmpty { title.trim() }
+        val cleanArtist = cleanAutoTagPrimaryArtist(artist)
 
         val rawTags = LinkedHashSet<String>()
         val sources = LinkedHashSet<String>()
         var bpm = 0
+        var audioRms = 0.0
+        var audioZcr = 0.0
+        var audioBeat = 0.0
 
         fun addRawTag(v: String?) {
             val c = v?.trim()?.lowercase().orEmpty()
             if (c.length in 2..40) rawTags.add(c)
         }
 
-        // 1. Deezer API (BPM + genre)
-        try {
-            val dzQ = if (cleanArtist.isNotEmpty()) "$cleanArtist $cleanTitle" else cleanTitle
-            val dzRaw = httpGet("https://api.deezer.com/search?q=${urlEnc(dzQ)}&limit=3", emptyMap(), 7000)
-            if (dzRaw != null) {
-                val data = JSONObject(dzRaw).optJSONArray("data")
-                if (data != null && data.length() > 0) {
-                    val first = data.getJSONObject(0)
-                    val trackId = first.optLong("id", 0L)
+        // 1. Deezer API (BPM + genre, with title-only fallback)
+        if (cleanTitle.isNotEmpty()) {
+            try {
+                val queries = ArrayList<String>()
+                if (cleanArtist.isNotEmpty()) queries.add("$cleanArtist $cleanTitle")
+                queries.add(cleanTitle)
+                var firstHit: JSONObject? = null
+                for (dzQ in queries) {
+                    val dzRaw = httpGet("https://api.deezer.com/search?q=${urlEnc(dzQ)}&limit=3", emptyMap(), 6500)
+                    if (dzRaw != null) {
+                        val data = JSONObject(dzRaw).optJSONArray("data")
+                        if (data != null && data.length() > 0) {
+                            firstHit = data.getJSONObject(0)
+                            break
+                        }
+                    }
+                }
+                if (firstHit != null) {
+                    val trackId = firstHit.optLong("id", 0L)
                     if (trackId > 0L) {
-                        val trRaw = httpGet("https://api.deezer.com/track/$trackId", emptyMap(), 7000)
+                        val trRaw = httpGet("https://api.deezer.com/track/$trackId", emptyMap(), 6500)
                         if (trRaw != null) {
                             val trObj = JSONObject(trRaw)
                             val b = trObj.optDouble("bpm", 0.0)
-                            if (b > 20.0) {
+                            if (b > 30.0) {
                                 bpm = Math.round(b).toInt()
                                 sources.add("Deezer")
                             }
                             val albId = trObj.optJSONObject("album")?.optLong("id", 0L)
-                                ?: first.optJSONObject("album")?.optLong("id", 0L) ?: 0L
+                                ?: firstHit.optJSONObject("album")?.optLong("id", 0L) ?: 0L
                             if (albId > 0L) {
                                 val alRaw = httpGet("https://api.deezer.com/album/$albId", emptyMap(), 6000)
                                 if (alRaw != null) {
@@ -3002,81 +3196,96 @@ class LocalAppServer(private val appContext: Context) {
                         }
                     }
                 }
-            }
-        } catch (_: Exception) {}
+            } catch (_: Exception) {}
 
-        // 2. MusicBrainz API (community listener tags)
-        try {
-            if (respectRateLimit) Thread.sleep(950)
-            val escT = cleanTitle.replace("\"", "")
-            val escA = cleanArtist.replace("\"", "")
-            val mbQ = if (escA.isNotEmpty()) "recording:\"$escT\" AND artist:\"$escA\"" else "recording:\"$escT\""
-            val mbHeaders = hashMapOf(
-                "User-Agent" to "PulseMusicPlayer/3.1 (https://github.com/pulse-music)",
-                "Accept" to "application/json"
-            )
-            val mbRaw = httpGet("https://musicbrainz.org/ws/2/recording/?query=${urlEnc(mbQ)}&limit=3&fmt=json", mbHeaders, 7000)
-            if (mbRaw != null) {
-                val recs = JSONObject(mbRaw).optJSONArray("recordings")
-                if (recs != null && recs.length() > 0) {
-                    var gotMbTag = false
-                    var firstArtistId = ""
-                    for (i in 0 until minOf(2, recs.length())) {
-                        val rec = recs.optJSONObject(i) ?: continue
-                        if (firstArtistId.isEmpty()) {
-                            firstArtistId = rec.optJSONArray("artist-credit")?.optJSONObject(0)
-                                ?.optJSONObject("artist")?.optString("id", "").orEmpty()
+            // 2. MusicBrainz API (community listener tags)
+            try {
+                if (respectRateLimit) Thread.sleep(850)
+                val escT = cleanTitle.replace("\"", "")
+                val escA = cleanArtist.replace("\"", "")
+                val mbQ = if (escA.isNotEmpty()) "recording:\"$escT\" AND artist:\"$escA\"" else "recording:\"$escT\""
+                val mbHeaders = hashMapOf(
+                    "User-Agent" to "PulseMusicPlayer/3.1 (https://github.com/pulse-music)",
+                    "Accept" to "application/json"
+                )
+                val mbRaw = httpGet("https://musicbrainz.org/ws/2/recording/?query=${urlEnc(mbQ)}&limit=3&fmt=json", mbHeaders, 6500)
+                if (mbRaw != null) {
+                    val recs = JSONObject(mbRaw).optJSONArray("recordings")
+                    if (recs != null && recs.length() > 0) {
+                        var gotMbTag = false
+                        var firstArtistId = ""
+                        for (i in 0 until minOf(2, recs.length())) {
+                            val rec = recs.optJSONObject(i) ?: continue
+                            if (firstArtistId.isEmpty()) {
+                                firstArtistId = rec.optJSONArray("artist-credit")?.optJSONObject(0)
+                                    ?.optJSONObject("artist")?.optString("id", "").orEmpty()
+                            }
+                            val tags = rec.optJSONArray("tags") ?: continue
+                            val list = ArrayList<Pair<String, Int>>()
+                            for (j in 0 until tags.length()) {
+                                val tg = tags.optJSONObject(j) ?: continue
+                                val nm = tg.optString("name", "").trim()
+                                if (nm.isNotEmpty()) list.add(nm to tg.optInt("count", 1))
+                            }
+                            list.sortedByDescending { it.second }.take(8).forEach {
+                                addRawTag(it.first); gotMbTag = true
+                            }
                         }
-                        val tags = rec.optJSONArray("tags") ?: continue
-                        val list = ArrayList<Pair<String, Int>>()
-                        for (j in 0 until tags.length()) {
-                            val tg = tags.optJSONObject(j) ?: continue
-                            val nm = tg.optString("name", "").trim()
-                            if (nm.isNotEmpty()) list.add(nm to tg.optInt("count", 1))
-                        }
-                        list.sortedByDescending { it.second }.take(8).forEach {
-                            addRawTag(it.first); gotMbTag = true
-                        }
-                    }
-                    if (!gotMbTag && firstArtistId.isNotEmpty()) {
-                        if (respectRateLimit) Thread.sleep(950)
-                        val artRaw = httpGet("https://musicbrainz.org/ws/2/artist/$firstArtistId?inc=tags&fmt=json", mbHeaders, 7000)
-                        if (artRaw != null) {
-                            val tags = JSONObject(artRaw).optJSONArray("tags")
-                            if (tags != null) {
-                                val list = ArrayList<Pair<String, Int>>()
-                                for (j in 0 until tags.length()) {
-                                    val tg = tags.optJSONObject(j) ?: continue
-                                    val nm = tg.optString("name", "").trim()
-                                    if (nm.isNotEmpty()) list.add(nm to tg.optInt("count", 1))
+                        if (!gotMbTag && firstArtistId.isNotEmpty()) {
+                            if (respectRateLimit) Thread.sleep(850)
+                            val artRaw = httpGet("https://musicbrainz.org/ws/2/artist/$firstArtistId?inc=tags&fmt=json", mbHeaders, 6500)
+                            if (artRaw != null) {
+                                val tags = JSONObject(artRaw).optJSONArray("tags")
+                                if (tags != null) {
+                                    val list = ArrayList<Pair<String, Int>>()
+                                    for (j in 0 until tags.length()) {
+                                        val tg = tags.optJSONObject(j) ?: continue
+                                        val nm = tg.optString("name", "").trim()
+                                        if (nm.isNotEmpty()) list.add(nm to tg.optInt("count", 1))
+                                    }
+                                    list.sortedByDescending { it.second }.take(8).forEach {
+                                        addRawTag(it.first); gotMbTag = true
+                                    }
                                 }
-                                list.sortedByDescending { it.second }.take(8).forEach {
-                                    addRawTag(it.first); gotMbTag = true
+                            }
+                        }
+                        if (gotMbTag) sources.add("MusicBrainz")
+                    }
+                }
+            } catch (_: Exception) {}
+
+            // 3. iTunes Search API fallback (with title-only retry)
+            if (rawTags.size < 2) {
+                try {
+                    val queries = ArrayList<String>()
+                    if (cleanArtist.isNotEmpty()) queries.add("$cleanArtist $cleanTitle")
+                    queries.add(cleanTitle)
+                    for (itQ in queries) {
+                        val itRaw = httpGet("https://itunes.apple.com/search?term=${urlEnc(itQ)}&entity=song&limit=2", emptyMap(), 6000)
+                        if (itRaw != null) {
+                            val res = JSONObject(itRaw).optJSONArray("results")
+                            if (res != null && res.length() > 0) {
+                                val g = res.optJSONObject(0)?.optString("primaryGenreName", "").orEmpty()
+                                if (g.isNotEmpty()) {
+                                    addRawTag(g)
+                                    sources.add("iTunes")
+                                    break
                                 }
                             }
                         }
                     }
-                    if (gotMbTag) sources.add("MusicBrainz")
-                }
+                } catch (_: Exception) {}
             }
-        } catch (_: Exception) {}
+        }
 
-        // 3. iTunes Search API fallback
-        if (rawTags.size < 2) {
-            try {
-                val itQ = if (cleanArtist.isNotEmpty()) "$cleanArtist $cleanTitle" else cleanTitle
-                val itRaw = httpGet("https://itunes.apple.com/search?term=${urlEnc(itQ)}&entity=song&limit=2", emptyMap(), 6000)
-                if (itRaw != null) {
-                    val res = JSONObject(itRaw).optJSONArray("results")
-                    if (res != null && res.length() > 0) {
-                        val g = res.optJSONObject(0)?.optString("primaryGenreName", "").orEmpty()
-                        if (g.isNotEmpty()) {
-                            addRawTag(g)
-                            sources.add("iTunes")
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
+        // 4. Native Android MediaCodec Audio DSP (BPM + RMS Energy + Brightness) when BPM or tags are missing
+        if (audioFile != null && (bpm <= 0 || rawTags.size < 2)) {
+            val feat = analyzeLocalAudioFeatures(audioFile)
+            if (bpm <= 0 && feat.bpm > 0) bpm = feat.bpm
+            audioRms = feat.rms
+            audioZcr = feat.zcr
+            audioBeat = feat.beatStrength
+            if (feat.bpm > 0 || feat.rms > 0.0) sources.add("Audio DSP")
         }
 
         val titleLower = "$title $artist".lowercase()
@@ -3084,6 +3293,7 @@ class LocalAppServer(private val appContext: Context) {
         if (Regex("lo-?fi|chillhop").containsMatchIn(titleLower)) addRawTag("lofi")
         if (Regex("slowed|reverb").containsMatchIn(titleLower)) { addRawTag("chill"); addRawTag("night") }
         if (Regex("nightcore|sped\\s*up").containsMatchIn(titleLower)) { addRawTag("nightcore"); addRawTag("energetic") }
+        if (Regex("soundtrack|ost|fnaf|doors|arcane|league\\s*of\\s*legends|undertale|hazbin").containsMatchIn(titleLower)) { addRawTag("soundtrack"); addRawTag("gaming") }
 
         val scores = linkedMapOf(
             "Phonk" to 0, "Lofi" to 0, "Chill" to 0, "Noční jízda" to 0, "Smutné" to 0,
@@ -3094,29 +3304,37 @@ class LocalAppServer(private val appContext: Context) {
         for (t in rawTags) {
             if (Regex("phonk|memphis").containsMatchIn(t)) { addScore("Phonk", 5); addScore("Gym", 2) }
             if (Regex("lo-?fi|chillhop|study\\s*beat").containsMatchIn(t)) { addScore("Lofi", 5); addScore("Chill", 2); addScore("Focus", 2) }
-            if (Regex("chill|ambient|downtempo|dream|calm|relax|soft|acoustic|bossa|lounge|folk").containsMatchIn(t)) addScore("Chill", 4)
+            if (Regex("chill|ambient|downtempo|dream|calm|relax|soft|acoustic|bossa|lounge|folk|easy\\s*listening").containsMatchIn(t)) addScore("Chill", 4)
             if (Regex("synthwave|retrowave|darkwave|vaporwave|night|midnight|cyberpunk|outrun|coldwave|atmospheric|shoegaze|dark\\s*pop|trap\\s*soul|alt\\s*r&b").containsMatchIn(t)) addScore("Noční jízda", 4)
             if (Regex("sad|melanchol|emo|depress|heartbreak|ballad|slowcore|post-punk|gothic|grunge").containsMatchIn(t)) addScore("Smutné", 4)
-            if (Regex("workout|gym|hardstyle|hardcore|metal|thrash|drill|aggressive|rage|industrial").containsMatchIn(t)) { addScore("Gym", 4); addScore("Energie", 2) }
-            if (Regex("energetic|upbeat|hype|drum\\s*and\\s*bass|dnb|dubstep|punk|rock|alternative|rap|hip[\\s/-]?hop|trap").containsMatchIn(t)) addScore("Energie", 3)
-            if (Regex("party|dance|club|house|disco|eurodance|reggaeton|funk|latin|edm").containsMatchIn(t)) addScore("Party", 4)
-            if (Regex("study|focus|instrumental|classical|piano|soundtrack|score|minimal|post-rock|jazz").containsMatchIn(t)) addScore("Focus", 4)
-            if (Regex("gaming|video\\s*game|chiptune|glitch|future\\s*bass|hyperpop|nightcore|synthpop|electro").containsMatchIn(t)) addScore("Gaming", 3)
-            if (Regex("^pop$|dance\\s*pop|k-?pop").containsMatchIn(t)) {
-                if (bpm >= 114) addScore("Party", 3) else if (bpm in 1..95) { addScore("Chill", 2); addScore("Smutné", 1) } else addScore("Energie", 2)
+            if (Regex("workout|gym|hardstyle|hardcore|metal|thrash|drill|aggressive|rage|industrial|hard\\s*rock").containsMatchIn(t)) { addScore("Gym", 4); addScore("Energie", 3) }
+            if (Regex("energetic|upbeat|hype|drum\\s*and\\s*bass|dnb|dubstep|punk|rock|alternative|rap|hip[\\s/-]?hop|trap|indie").containsMatchIn(t)) addScore("Energie", 3)
+            if (Regex("party|dance|club|house|disco|eurodance|reggaeton|funk|latin|edm|eurovision").containsMatchIn(t)) { addScore("Party", 4); addScore("Energie", 1) }
+            if (Regex("study|focus|instrumental|classical|piano|soundtrack|score|minimal|post-rock|jazz|musicals|film").containsMatchIn(t)) addScore("Focus", 3)
+            if (Regex("gaming|video\\s*game|chiptune|glitch|future\\s*bass|hyperpop|nightcore|synthpop|electro").containsMatchIn(t)) { addScore("Gaming", 3); addScore("Energie", 1) }
+            if (Regex("^pop$|dance\\s*pop|k-?pop|french\\s*pop|europop").containsMatchIn(t)) {
+                if (bpm >= 114) { addScore("Party", 3); addScore("Energie", 2) } else if (bpm in 1..95) { addScore("Chill", 2); addScore("Noční jízda", 2) } else { addScore("Energie", 2); addScore("Party", 2) }
             }
             if (Regex("r&b|rnb|soul").containsMatchIn(t)) {
-                if (bpm in 1..102) { addScore("Chill", 3); addScore("Noční jízda", 2) } else addScore("Chill", 2)
+                if (bpm in 1..105) { addScore("Chill", 3); addScore("Noční jízda", 2) } else addScore("Chill", 2)
             }
             if (Regex("electronic").containsMatchIn(t)) {
-                if (bpm >= 128) { addScore("Gaming", 2); addScore("Energie", 2) } else if (bpm in 1..105) addScore("Noční jízda", 3) else addScore("Party", 2)
+                if (bpm >= 126) { addScore("Energie", 3); addScore("Gaming", 2) } else if (bpm in 1..105) addScore("Noční jízda", 3) else { addScore("Party", 2); addScore("Energie", 2) }
             }
         }
 
-        if (bpm >= 142) { addScore("Energie", 2); addScore("Gym", 2) }
-        else if (bpm >= 122) { addScore("Energie", 1); addScore("Party", 1) }
-        else if (bpm in 96..121) addScore("Noční jízda", 1)
-        else if (bpm in 1..95) addScore("Chill", 2)
+        if (bpm >= 140) { addScore("Energie", 3); addScore("Gym", 2) }
+        else if (bpm >= 120) { addScore("Energie", 2); addScore("Party", 2) }
+        else if (bpm in 96..119) { addScore("Noční jízda", 2); addScore("Chill", 1) }
+        else if (bpm in 1..95) { addScore("Chill", 3); addScore("Noční jízda", 1) }
+
+        if (audioRms > 0.0) {
+            if (audioRms >= 0.24 && bpm >= 118) { addScore("Energie", 2); addScore("Gym", 2) }
+            else if (audioRms >= 0.22 && audioBeat >= 0.35) { addScore("Energie", 2); addScore("Party", 1) }
+            else if (audioRms <= 0.13) { addScore("Chill", 2); if (bpm in 1..94) addScore("Smutné", 2) else addScore("Focus", 1) }
+            if (audioZcr >= 0.16 && audioRms >= 0.18) { addScore("Energie", 1); addScore("Gaming", 1) }
+            if (audioZcr <= 0.095 && bpm in 1..105) { addScore("Noční jízda", 2); addScore("Chill", 1) }
+        }
 
         var picked = scores.entries.filter { it.value >= 2 }.sortedByDescending { it.value }.take(3).map { it.key }
         if (picked.isEmpty()) {
@@ -3178,7 +3396,11 @@ class LocalAppServer(private val appContext: Context) {
                     }
 
                     try {
-                        val res = findSongMoodsAndBpm(title, artist, true)
+                        val afStr = item.optString("audioFile", "").trim()
+                        val audioFileObj = if (afStr.isNotEmpty() && afStr != "null") {
+                            File(appContext.filesDir, afStr.removePrefix("/")).takeIf { it.exists() && it.isFile }
+                        } else null
+                        val res = findSongMoodsAndBpm(title, artist, true, audioFileObj)
                         if (autoTagCancelRequested) break
                         val foundMoods = res.optJSONArray("moods") ?: JSONArray()
                         val foundBpm = res.optInt("bpm", 0)
