@@ -2953,7 +2953,7 @@ function renderNowPlaying() {
   const bpmSuffix = Number(song.bpm || 0) > 0 ? `${Number(song.bpm)} BPM` : "";
   const statSuffix = st.totalSeconds >= 60 ? formatListenMinutes(st.totalSeconds) : "";
   $("npTitle").textContent = song.title || "Bez názvu";
-  $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album, bpmSuffix, statSuffix].filter(Boolean).join(" • ");
+  $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album, statSuffix, bpmSuffix].filter(Boolean).join(" • ");
   $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
 
   const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${state.settings.lightweightMode ? 1 : 0}`;
