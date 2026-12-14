@@ -347,11 +347,16 @@ function evaluateSmartRules(rules) {
   const moodMode = rules.moodMode === "all" ? "all" : "any";
   const artistQ = String(rules.artistQuery || "").trim().toLowerCase();
   const minPlays = Math.max(0, Number(rules.minPlays || 0));
+  const minBpm = Math.max(0, Number(rules.minBpm || 0));
+  const maxBpm = Math.max(0, Number(rules.maxBpm || 0));
   let list = state.songs.filter((s) => {
     if (rules.favoriteOnly && !s.favorite) return false;
     if (rules.hasLyrics && !s.lyrics?.trim()) return false;
     if (artistQ && !String(s.artist || "").toLowerCase().includes(artistQ)) return false;
     if (minPlays > 0 && getSongStat(s.id).playCount < minPlays) return false;
+    const sBpm = Number(s.bpm || 0);
+    if (minBpm > 0 && sBpm < minBpm) return false;
+    if (maxBpm > 0 && (sBpm <= 0 || sBpm > maxBpm)) return false;
     if (rMoods.length) {
       const sMoods = (Array.isArray(s.moods) ? s.moods : []).map((m) => String(m).toLowerCase());
       if (moodMode === "all") {
@@ -767,6 +772,7 @@ window.handleAndroidResume = function () {
   if (state.serverAvailable) {
     pollPlaylistImportStatus(true);
     pollSyncStatus(true);
+    pollAutoTagStatus(true);
   }
 };
 
@@ -1453,6 +1459,11 @@ function updateBgTaskCorner(kind, st) {
     $("bgDlCornerSub").textContent = st.state === "running"
       ? `${st.current}/${st.total} (${pct}%) • ${st.currentItem || ""}`
       : (st.summary || st.error || "Klepni pro detail");
+  } else if (kind === "autotag") {
+    $("bgDlCornerTitle").textContent = st.state === "running" ? "Auto-tag (Nálady + BPM)" : st.state === "done" ? "Auto-tag dokončen" : "Auto-tag přerušen";
+    $("bgDlCornerSub").textContent = st.state === "running"
+      ? `${st.current}/${st.total} (${pct}%) • ${st.currentTitle || ""}`
+      : st.state === "done" ? `Otagováno ${st.updated} skladeb` : (st.error || `Otagováno ${st.updated}`);
   } else {
     $("bgDlCornerTitle").textContent = st.state === "running" ? (st.playlistName || "Stahuji playlist...") : st.state === "done" ? `Staženo: ${st.playlistName}` : st.state === "cancelled" ? "Stahování zrušeno" : "Chyba stahování";
     $("bgDlCornerSub").textContent = st.state === "running"
@@ -1751,6 +1762,7 @@ function songRowHtml(song, opts = {}) {
         <div class="row-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")}${song.album ? ` • ${escapeHtml(song.album)}` : ""}</div>
         <div class="row-badges">
           ${song.favorite ? `<span class="tiny-badge" style="color:#f43f5e;border-color:rgba(244,63,94,0.35);">♥</span>` : ""}
+          ${Number(song.bpm || 0) > 0 ? `<span class="tiny-badge">${Number(song.bpm)} BPM</span>` : ""}
           ${Array.isArray(song.moods) && song.moods.length ? `<span class="tiny-badge" style="color:var(--accent2-text);">${escapeHtml(song.moods[0])}</span>` : ""}
           ${hasLrc ? `<span class="tiny-badge synced">LRC</span>` : hasLyrics ? `<span class="tiny-badge">Lyrics</span>` : ""}
           ${timeBadge}
@@ -2911,9 +2923,10 @@ function renderNowPlaying() {
   if (!song) return;
 
   const st = getSongStat(song.id);
-  const statSuffix = st.totalSeconds >= 60 ? ` • ${formatListenMinutes(st.totalSeconds)}` : "";
+  const bpmSuffix = Number(song.bpm || 0) > 0 ? `${Number(song.bpm)} BPM` : "";
+  const statSuffix = st.totalSeconds >= 60 ? formatListenMinutes(st.totalSeconds) : "";
   $("npTitle").textContent = song.title || "Bez názvu";
-  $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album].filter(Boolean).join(" • ") + statSuffix;
+  $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album, bpmSuffix, statSuffix].filter(Boolean).join(" • ");
   if ($("npFavBtn")) $("npFavBtn").classList.toggle("active", Boolean(song.favorite));
   $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
 
@@ -3952,6 +3965,7 @@ function openAddModal() {
   $("saveSongBtn").textContent = "Uložit písničku";
   $("songForm").reset();
   $("favoriteInput").checked = false;
+  $("bpmInput").value = "";
   renderMoodPickerChips("songMoodPicker", state.modalSelectedMoods);
   $("urlImportBox").style.display = "flex";
   $("importStatus").style.display = "none";
@@ -3982,6 +3996,7 @@ function openEditModal(id) {
   $("albumInput").value = song.album || "";
   $("lyricsInput").value = song.lyrics || "";
   $("favoriteInput").checked = Boolean(song.favorite);
+  $("bpmInput").value = Number(song.bpm || 0) > 0 ? String(Number(song.bpm)) : "";
   renderMoodPickerChips("songMoodPicker", state.modalSelectedMoods);
   $("audioFileLabel").textContent = song.audioFile ? "Audio nahrané (klepni pro výměnu)" : "Vybrat audio soubor";
   $("coverFileLabel").textContent = song.coverFile ? "Cover nahraný (klepni pro výměnu)" : "Vybrat cover obrázek";
@@ -4084,6 +4099,7 @@ async function saveSong(e) {
       title, artist, album: $("albumInput").value.trim(), lyrics: $("lyricsInput").value,
       moods: [...state.modalSelectedMoods],
       favorite: Boolean($("favoriteInput").checked),
+      bpm: Math.max(0, Math.min(350, Number($("bpmInput").value || 0) || 0)),
       stagingToken: !state.editingId ? state.stagingToken : null,
       useStagedAudio: !state.pendingAudioFile,
       useStagedCover: !state.pendingCoverFile && !state.removeCoverFlag,
@@ -4355,6 +4371,7 @@ function openQuickMoodsSheet(id) {
   state.quickSelectedMoods = Array.isArray(s.moods) ? [...s.moods] : [];
   $("quickMoodsSongName").textContent = s.title;
   $("quickMoodCustomInput").value = "";
+  $("quickBpmInput").value = Number(s.bpm || 0) > 0 ? String(Number(s.bpm)) : "";
   renderMoodPickerChips("quickMoodPicker", state.quickSelectedMoods);
   $("songMoodsSheet").classList.add("open");
 }
@@ -4362,13 +4379,108 @@ function openQuickMoodsSheet(id) {
 async function saveQuickMoods() {
   const id = state.quickMoodSongId; if (!id) return;
   try {
-    const r = await fetch(`/api/songs/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ moods: [...state.quickSelectedMoods] }) });
+    const bpmVal = Math.max(0, Math.min(350, Number($("quickBpmInput").value || 0) || 0));
+    const r = await fetch(`/api/songs/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ moods: [...state.quickSelectedMoods], bpm: bpmVal }) });
     if (!r.ok) throw new Error();
     const upd = await r.json(); upd._ts = getSongById(id)?._ts || Date.now();
     const idx = state.songs.findIndex((x) => x.id === id); if (idx >= 0) state.songs[idx] = upd;
     rebuildSongIndex(); $("songMoodsSheet").classList.remove("open"); state.quickMoodSongId = null;
-    renderAllSongLists(); showToast("Nálady uloženy");
+    renderAllSongLists(); renderNowPlaying(); updateAutoTagCoverageBadge(); showToast("Nálady a BPM uloženy");
   } catch { showToast("Chyba ukládání nálad", true); }
+}
+
+// ===================== ONLINE AUTO-TAG & BPM (SINGLE + ALL SONGS IN SETTINGS) =====================
+let autoTagPollTimer = null, autoTagLastUpdated = -1;
+
+function updateAutoTagCoverageBadge() {
+  const b = $("autoTagCoverageBadge"); if (!b) return;
+  const total = state.songs.length;
+  const withMood = state.songs.filter((s) => Array.isArray(s.moods) && s.moods.length > 0).length;
+  const withBpm = state.songs.filter((s) => Number(s.bpm || 0) > 0).length;
+  b.textContent = `${withMood}/${total} nálady • ${withBpm}/${total} BPM`;
+}
+
+async function runSingleAutoTag(title, artist, targetList, pickerId, bpmInputId, btnId) {
+  if (!state.serverAvailable) { showToast("Vyžaduje připojení k internetu.", true); return; }
+  if (!title) { showToast("Nejprve zadej název písničky.", true); return; }
+  const btn = $(btnId), orig = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Hledám..."; }
+  try {
+    const r = await fetch("/api/auto-tag", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, artist }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Auto-tag selhal");
+    const foundMoods = Array.isArray(d.moods) ? d.moods : [];
+    foundMoods.forEach((m) => { if (!targetList.some((x) => x.toLowerCase() === m.toLowerCase())) targetList.push(m); });
+    renderMoodPickerChips(pickerId, targetList);
+    if (Number(d.bpm || 0) > 0 && $(bpmInputId)) $(bpmInputId).value = String(Number(d.bpm));
+    const parts = [];
+    if (foundMoods.length) parts.push(foundMoods.join(", "));
+    if (Number(d.bpm || 0) > 0) parts.push(`${d.bpm} BPM`);
+    showToast(parts.length ? `Nalezeno: ${parts.join(" • ")}` : "Online tagy ani BPM nebyly nalezeny", !parts.length);
+  } catch (err) { showToast(err.message || "Auto-tag selhal", true); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = orig; } }
+}
+
+async function pollAutoTagStatus(onlyRunning = false) {
+  try {
+    const r = await fetch("/api/auto-tag-status"); if (!r.ok) return;
+    const st = await r.json();
+    if (onlyRunning && st.state !== "running") {
+      if (st.state === "done" || st.state === "error") updateBgTaskCorner("autotag", st);
+      return;
+    }
+    if (st.state !== "idle") updateBgTaskCorner("autotag", st);
+    const box = $("autoTagStatusBox"), txt = $("autoTagStatusText"), fill = $("autoTagProgressFill"), btn = $("startAutoTagAllBtn"), cBtn = $("cancelAutoTagAllBtn");
+    if (st.state === "running") {
+      box.style.display = "flex";
+      const pct = st.total > 0 ? Math.min(99, Math.round((st.current / st.total) * 100)) : 6;
+      fill.style.width = `${pct}%`;
+      txt.textContent = `${st.current}/${st.total} (${pct}%) — ${st.currentTitle} (aktualizováno: ${st.updated})`;
+      btn.disabled = true; btn.textContent = "Taguji...";
+      if (cBtn) cBtn.style.display = "inline-flex";
+      if ((st.updated || 0) !== autoTagLastUpdated && (st.updated || 0) > 0) {
+        autoTagLastUpdated = st.updated;
+        await refreshSongsAndPlaylistsOnly();
+        updateAutoTagCoverageBadge();
+      }
+      if (!autoTagPollTimer) autoTagPollTimer = setInterval(() => pollAutoTagStatus(false), 1200);
+    } else if (st.state === "done" || st.state === "error" || st.state === "cancelled") {
+      clearInterval(autoTagPollTimer); autoTagPollTimer = null; autoTagLastUpdated = -1;
+      box.style.display = "flex";
+      if (cBtn) cBtn.style.display = "none";
+      fill.style.width = st.state === "done" ? "100%" : "0%";
+      txt.textContent = st.state === "done"
+        ? `Hotovo! Otagováno ${st.updated} skladeb (přeskočeno: ${st.skipped}${st.failed ? `, chyby: ${st.failed}` : ""}).`
+        : st.state === "cancelled" ? `Zrušeno: otagováno ${st.updated} skladeb.` : `Chyba: ${st.error}`;
+      btn.disabled = false; btn.textContent = "Otagovat všechny písničky (Nálady + BPM)";
+      if (st.state === "done" || st.state === "cancelled") {
+        await refreshSongsAndPlaylistsOnly();
+        updateAutoTagCoverageBadge();
+        renderNowPlaying();
+        if (st.state === "done") showToast(`Auto-tag hotov (${st.updated} skladeb)`);
+      }
+    }
+  } catch {}
+}
+
+async function startAutoTagAll() {
+  if (!state.serverAvailable) { showToast("Vyžaduje připojení k internetu.", true); return; }
+  const onlyMissing = Boolean($("autoTagOnlyMissing")?.checked);
+  const overwrite = Boolean($("autoTagOverwrite")?.checked);
+  $("startAutoTagAllBtn").disabled = true; $("startAutoTagAllBtn").textContent = "Spouštím...";
+  $("autoTagStatusBox").style.display = "flex"; $("autoTagProgressFill").style.width = "4%";
+  $("autoTagStatusText").textContent = "Spouštím hromadné tagování všech skladeb...";
+  autoTagLastUpdated = 0;
+  try {
+    const r = await fetch("/api/auto-tag-all", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ onlyMissing, overwrite }) });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || "Nepodařilo se spustit auto-tag");
+    clearInterval(autoTagPollTimer); autoTagPollTimer = setInterval(() => pollAutoTagStatus(false), 1200);
+    pollAutoTagStatus(false);
+    showToast("Auto-tag běží na pozadí i při zamčeném mobilu");
+  } catch (err) {
+    $("autoTagStatusText").textContent = `Chyba: ${err.message}`;
+    $("startAutoTagAllBtn").disabled = false; $("startAutoTagAllBtn").textContent = "Otagovat všechny písničky (Nálady + BPM)";
+  }
 }
 
 function readSmartRulesFromForm() {
@@ -4377,6 +4489,8 @@ function readSmartRulesFromForm() {
     moodMode: $("smartPlMoodMode").value || "any",
     artistQuery: $("smartPlArtistInput").value.trim(),
     minPlays: Math.max(0, Number($("smartPlMinPlaysInput").value || 0)),
+    minBpm: Math.max(0, Number($("smartPlMinBpmInput").value || 0)),
+    maxBpm: Math.max(0, Number($("smartPlMaxBpmInput").value || 0)),
     sortBy: $("smartPlSortInput").value || "newest",
     limit: Math.max(0, Number($("smartPlLimitInput").value || 0)),
     favoriteOnly: Boolean($("smartPlFavOnly").checked),
@@ -4399,6 +4513,8 @@ function openSmartPlaylistSheet(plId = null) {
   $("smartPlMoodMode").value = r.moodMode || "any";
   $("smartPlArtistInput").value = r.artistQuery || "";
   $("smartPlMinPlaysInput").value = Number(r.minPlays || 0);
+  $("smartPlMinBpmInput").value = Number(r.minBpm || 0);
+  $("smartPlMaxBpmInput").value = Number(r.maxBpm || 0);
   $("smartPlSortInput").value = r.sortBy || "newest";
   $("smartPlLimitInput").value = Number(r.limit || 0);
   $("smartPlFavOnly").checked = Boolean(r.favoriteOnly);
@@ -4638,10 +4754,12 @@ async function loadAppData() {
   applyInitialSettings();
   updateSettingsStatsPreview();
   renderAllSongLists();
+  updateAutoTagCoverageBadge();
   loadNetworkInfo();
   if (state.serverAvailable) {
     pollPlaylistImportStatus(true);
     pollSyncStatus(true);
+    pollAutoTagStatus(true);
   }
 
   let nativeAlreadyLoaded = false;
@@ -4910,8 +5028,16 @@ on("smartPlMoodPicker", "click", (e) => {
   renderMoodPickerChips("smartPlMoodPicker", state.smartModalMoods);
   updateSmartPlaylistPreview();
 });
-["smartPlMoodMode", "smartPlArtistInput", "smartPlMinPlaysInput", "smartPlSortInput", "smartPlLimitInput", "smartPlFavOnly", "smartPlHasLyrics"].forEach((id) => {
+["smartPlMoodMode", "smartPlArtistInput", "smartPlMinPlaysInput", "smartPlMinBpmInput", "smartPlMaxBpmInput", "smartPlSortInput", "smartPlLimitInput", "smartPlFavOnly", "smartPlHasLyrics"].forEach((id) => {
   on(id, "input", updateSmartPlaylistPreview); on(id, "change", updateSmartPlaylistPreview);
+});
+
+on("startAutoTagAllBtn", "click", startAutoTagAll);
+on("cancelAutoTagAllBtn", "click", async () => { try { await fetch("/api/auto-tag-cancel", { method: "POST" }); showToast("Ruším auto-tagování..."); pollAutoTagStatus(false); } catch {} });
+on("modalAutoTagBtn", "click", () => runSingleAutoTag($("titleInput").value.trim(), $("artistInput").value.trim(), state.modalSelectedMoods, "songMoodPicker", "bpmInput", "modalAutoTagBtn"));
+on("quickAutoTagBtn", "click", () => {
+  const s = getSongById(state.quickMoodSongId); if (!s) return;
+  runSingleAutoTag(s.title, s.artist || "", state.quickSelectedMoods, "quickMoodPicker", "quickBpmInput", "quickAutoTagBtn");
 });
 
 on("closeSongMoodsBtn", "click", () => $("songMoodsSheet").classList.remove("open"));
@@ -4966,6 +5092,11 @@ on("bgTaskCorner", "click", () => {
     openSyncSheet();
     pollSyncStatus(false);
     if (isFinished) { fetch("/api/sync/dismiss", { method: "POST" }).catch(() => {}); fab.style.display = "none"; }
+  } else if (lastCornerKind === "autotag") {
+    switchTab("Settings");
+    updateAutoTagCoverageBadge();
+    pollAutoTagStatus(false);
+    if (isFinished) { fetch("/api/auto-tag-dismiss", { method: "POST" }).catch(() => {}); fab.style.display = "none"; }
   } else {
     openPlaylistImportSheet();
     pollPlaylistImportStatus(false);

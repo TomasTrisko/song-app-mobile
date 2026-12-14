@@ -232,6 +232,26 @@
         </div>
 
         <div class="settings-card">
+          <div class="setting-section-title">Automatické tagování (Nálady &amp; BPM)</div>
+          <div class="setting-row-col">
+            <div class="setting-title">Auto-tag pro všechny písničky <span id="autoTagCoverageBadge" class="tiny-badge synced">0 / 0</span></div>
+            <div class="setting-desc">Podle komunitních tagů online (MusicBrainz, Deezer, iTunes) doplní nálady i přesné BPM. Běží na pozadí i při zamčeném mobilu.</div>
+          </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;margin:6px 0;">
+            <label class="inline-check"><input type="checkbox" id="autoTagOnlyMissing" /><span>Jen bez nálad / BPM</span></label>
+            <label class="inline-check"><input type="checkbox" id="autoTagOverwrite" /><span>Přepsat stávající</span></label>
+          </div>
+          <div id="autoTagStatusBox" class="update-status-box" style="display:none;">
+            <div id="autoTagStatusText" class="update-status-text"></div>
+            <div class="update-progress-track"><div id="autoTagProgressFill" class="update-progress-fill"></div></div>
+          </div>
+          <div class="update-actions-row">
+            <button type="button" class="btn btn-primary btn-sm" id="startAutoTagAllBtn" style="flex:1;">Otagovat všechny písničky (Nálady + BPM)</button>
+            <button type="button" class="btn btn-danger btn-sm" id="cancelAutoTagAllBtn" style="display:none;">Zrušit</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
           <div class="setting-section-title">Výkon a vzhled</div>
           <div class="setting-row featured">
             <div class="setting-info">
@@ -989,6 +1009,16 @@
             <input type="number" id="smartPlLimitInput" min="0" max="500" value="0" />
           </label>
         </div>
+        <div class="form-row-2">
+          <label class="form-field">
+            <span>Min. BPM (0 = vše)</span>
+            <input type="number" id="smartPlMinBpmInput" min="0" max="350" value="0" />
+          </label>
+          <label class="form-field">
+            <span>Max. BPM (0 = bez limitu)</span>
+            <input type="number" id="smartPlMaxBpmInput" min="0" max="350" value="0" />
+          </label>
+        </div>
         <div style="display:flex;gap:14px;flex-wrap:wrap;margin:4px 0;">
           <label class="inline-check"><input type="checkbox" id="smartPlFavOnly" /><span>Jen oblíbené</span></label>
           <label class="inline-check"><input type="checkbox" id="smartPlHasLyrics" /><span>Jen s lyrics</span></label>
@@ -1013,14 +1043,18 @@
         </button>
       </div>
       <div class="sheet-body">
-        <div class="setting-desc">Písnička: <strong id="quickMoodsSongName" style="color:var(--text-primary);"></strong></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <div class="setting-desc" style="margin:0;">Písnička: <strong id="quickMoodsSongName" style="color:var(--text-primary);"></strong></div>
+          <button type="button" class="btn btn-secondary btn-xs" id="quickAutoTagBtn">Auto-tag (online)</button>
+        </div>
         <div class="mood-picker-chips" id="quickMoodPicker"></div>
         <div class="import-row">
           <input type="text" id="quickMoodCustomInput" placeholder="Vlastní tag (např. Auto, Rock)..." />
-          <button type="button" class="btn btn-secondary btn-sm" id="quickMoodAddBtn">+ Přidat</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="quickMoodAddBtn">+ Tag</button>
+          <input type="number" id="quickBpmInput" min="0" max="350" placeholder="BPM" style="max-width:78px;" />
         </div>
         <div class="sheet-footer">
-          <button type="button" class="btn btn-primary" id="saveQuickMoodsBtn" style="flex:1;">Uložit nálady</button>
+          <button type="button" class="btn btn-primary" id="saveQuickMoodsBtn" style="flex:1;">Uložit nálady a BPM</button>
         </div>
       </div>
     </div>
@@ -1176,13 +1210,17 @@
 
         <div class="form-field">
           <div class="lyrics-field-head">
-            <span>Nálady / Tagy</span>
-            <label class="inline-check" style="font-size:0.78rem;"><input type="checkbox" id="favoriteInput" /><span>Oblíbená</span></label>
+            <span>Nálady / Tagy &amp; BPM</span>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button type="button" class="btn btn-secondary btn-xs" id="modalAutoTagBtn">Auto-tag</button>
+              <label class="inline-check" style="font-size:0.78rem;"><input type="checkbox" id="favoriteInput" /><span>Oblíbená</span></label>
+            </div>
           </div>
           <div class="mood-picker-chips" id="songMoodPicker"></div>
           <div class="import-row" style="margin-top:6px;">
             <input type="text" id="customMoodInput" placeholder="Vlastní nálada nebo tag..." />
             <button type="button" class="btn btn-secondary btn-xs" id="addCustomMoodBtn">+ Tag</button>
+            <input type="number" id="bpmInput" min="0" max="350" placeholder="BPM" style="max-width:74px;" />
           </div>
         </div>
 

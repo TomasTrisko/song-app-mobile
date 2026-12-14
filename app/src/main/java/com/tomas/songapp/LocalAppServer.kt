@@ -70,6 +70,16 @@ class LocalAppServer(private val appContext: Context) {
     @Volatile private var syncSummary = ""
     @Volatile private var syncCancelRequested = false
 
+    @Volatile private var autoTagState = "idle" // idle | running | done | error | cancelled
+    @Volatile private var autoTagCurrent = 0
+    @Volatile private var autoTagTotal = 0
+    @Volatile private var autoTagCurrentTitle = ""
+    @Volatile private var autoTagUpdated = 0
+    @Volatile private var autoTagSkipped = 0
+    @Volatile private var autoTagFailed = 0
+    @Volatile private var autoTagError = ""
+    @Volatile private var autoTagCancelRequested = false
+
     var port: Int = 0
         private set
 
@@ -94,6 +104,8 @@ class LocalAppServer(private val appContext: Context) {
         DownloadForegroundService.onCancelRequested = { kind ->
             if (kind == "sync") {
                 syncCancelRequested = true
+            } else if (kind == "autotag") {
+                autoTagCancelRequested = true
             } else {
                 plImportCancelRequested = true
                 try { YoutubeDL.getInstance().destroyProcessById("pl_import") } catch (_: Exception) {}
@@ -432,6 +444,7 @@ class LocalAppServer(private val appContext: Context) {
                 .put("lyrics", body.optString("lyrics", ""))
                 .put("moods", cleanStringJsonArray(body.optJSONArray("moods")))
                 .put("favorite", body.optBoolean("favorite", false))
+                .put("bpm", body.optInt("bpm", 0).coerceIn(0, 350))
                 .put("audioFile", audioUrl)
                 .put("coverFile", coverUrl)
                 .put("createdAt", System.currentTimeMillis())
@@ -462,6 +475,7 @@ class LocalAppServer(private val appContext: Context) {
                             if (body.has("lyrics")) s.put("lyrics", body.optString("lyrics"))
                             if (body.has("moods")) s.put("moods", cleanStringJsonArray(body.optJSONArray("moods")))
                             if (body.has("favorite")) s.put("favorite", body.optBoolean("favorite", false))
+                            if (body.has("bpm")) s.put("bpm", body.optInt("bpm", 0).coerceIn(0, 350))
                             target = s
                             break
                         }
@@ -763,6 +777,93 @@ class LocalAppServer(private val appContext: Context) {
                 plImportCurrentTitle = ""
             }
             sendJson(out, 200, buildPlaylistImportStatusJson().toString())
+            return
+        }
+
+        // Auto-Tag & BPM (MusicBrainz + Deezer BPM + iTunes)
+        if (m == "POST" && p == "/api/auto-tag") {
+            val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
+            val sid = body.optString("songId", "").trim()
+            var title = body.optString("title", "").trim()
+            var artist = body.optString("artist", "").trim()
+            if (title.isEmpty() && sid.isNotEmpty()) {
+                synchronized(jsonLock) {
+                    val arr = readJsonArray(songsJsonFile)
+                    for (i in 0 until arr.length()) {
+                        val s = arr.getJSONObject(i)
+                        if (s.optString("id") == sid) {
+                            title = s.optString("title", "")
+                            artist = s.optString("artist", "")
+                            break
+                        }
+                    }
+                }
+            }
+            if (title.isEmpty()) { sendError(out, 400, "Chybí název písničky"); return }
+            val res = findSongMoodsAndBpm(title, artist, false)
+            if (sid.isNotEmpty() && body.optBoolean("save", false)) {
+                val overwrite = body.optBoolean("overwrite", false)
+                val foundMoods = res.optJSONArray("moods") ?: JSONArray()
+                val foundBpm = res.optInt("bpm", 0)
+                synchronized(jsonLock) {
+                    val arr = readJsonArray(songsJsonFile)
+                    for (i in 0 until arr.length()) {
+                        val s = arr.getJSONObject(i)
+                        if (s.optString("id") == sid) {
+                            if (foundMoods.length() > 0) {
+                                val merged = JSONArray()
+                                val seen = HashSet<String>()
+                                if (!overwrite) {
+                                    s.optJSONArray("moods")?.let { old ->
+                                        for (j in 0 until old.length()) {
+                                            val v = old.optString(j).trim()
+                                            if (v.isNotEmpty() && seen.add(v.lowercase())) merged.put(v)
+                                        }
+                                    }
+                                }
+                                for (j in 0 until foundMoods.length()) {
+                                    val v = foundMoods.optString(j).trim()
+                                    if (v.isNotEmpty() && seen.add(v.lowercase())) merged.put(v)
+                                }
+                                s.put("moods", merged)
+                            }
+                            if (foundBpm > 0) s.put("bpm", foundBpm)
+                            break
+                        }
+                    }
+                    songsJsonFile.writeText(arr.toString(), StandardCharsets.UTF_8)
+                }
+            }
+            sendJson(out, 200, res.toString())
+            return
+        }
+        if (m == "POST" && p == "/api/auto-tag-all") {
+            val body = JSONObject(String(req.body, StandardCharsets.UTF_8).ifBlank { "{}" })
+            val onlyMissing = body.optBoolean("onlyMissing", false)
+            val overwrite = body.optBoolean("overwrite", false)
+            if (autoTagState != "running") {
+                startAutoTagAll(onlyMissing, overwrite)
+            }
+            sendJson(out, 200, buildAutoTagStatusJson().toString())
+            return
+        }
+        if (m == "GET" && p == "/api/auto-tag-status") {
+            sendJson(out, 200, buildAutoTagStatusJson().toString())
+            return
+        }
+        if (m == "POST" && p == "/api/auto-tag-cancel") {
+            autoTagCancelRequested = true
+            if (autoTagState == "running") autoTagCurrentTitle = "Ruším tagování..."
+            sendJson(out, 200, buildAutoTagStatusJson().toString())
+            return
+        }
+        if (m == "POST" && p == "/api/auto-tag-dismiss") {
+            if (autoTagState != "running") {
+                autoTagState = "idle"
+                autoTagError = ""
+                autoTagCurrentTitle = ""
+            }
+            sendJson(out, 200, buildAutoTagStatusJson().toString())
             return
         }
 
@@ -1584,7 +1685,7 @@ class LocalAppServer(private val appContext: Context) {
                     plImportState = "error"
                 }
             } finally {
-                if (syncState != "running") {
+                if (syncState != "running" && autoTagState != "running") {
                     DownloadForegroundService.stop(appContext)
                 }
             }
@@ -2539,6 +2640,7 @@ class LocalAppServer(private val appContext: Context) {
                             .put("lyrics", ps.optString("lyrics", ""))
                             .put("moods", cleanStringJsonArray(ps.optJSONArray("moods")))
                             .put("favorite", ps.optBoolean("favorite", false))
+                            .put("bpm", ps.optInt("bpm", 0).coerceIn(0, 350))
                             .put("audioFile", audioUrl)
                             .put("coverFile", coverUrl)
                             .put("createdAt", System.currentTimeMillis())
@@ -2572,6 +2674,7 @@ class LocalAppServer(private val appContext: Context) {
                             .put("lyrics", ms.optString("lyrics", ""))
                             .put("moods", cleanStringJsonArray(ms.optJSONArray("moods")))
                             .put("favorite", ms.optBoolean("favorite", false))
+                            .put("bpm", ms.optInt("bpm", 0).coerceIn(0, 350))
                         val (uCode, _) = syncHttpRequest("$pcUrl/api/sync/upload-song", "POST", pin, metaPayload.toString(), 20000)
                         if (uCode in 200..299) {
                             val mAudio = ms.optString("audioFile", "").trim()
@@ -2628,9 +2731,11 @@ class LocalAppServer(private val appContext: Context) {
                         else -> pcLrc
                     }
                     val bestAlbum = ms.optString("album", "").ifBlank { ps.optString("album", "") }
+                    val bestBpm = if (ps.optInt("bpm", 0) > 0) ps.optInt("bpm", 0) else ms.optInt("bpm", 0)
 
                     ms.put("moods", mergedMoods)
                     ms.put("favorite", mergedFav)
+                    if (bestBpm > 0) ms.put("bpm", bestBpm)
                     if (bestLrc.isNotEmpty()) ms.put("lyrics", bestLrc)
                     if (bestAlbum.isNotEmpty()) ms.put("album", bestAlbum)
 
@@ -2639,6 +2744,7 @@ class LocalAppServer(private val appContext: Context) {
                             .put("id", ps.optString("id"))
                             .put("moods", mergedMoods)
                             .put("favorite", mergedFav)
+                            .put("bpm", bestBpm)
                             .put("lyrics", bestLrc)
                             .put("album", bestAlbum)
                     )
@@ -2818,7 +2924,310 @@ class LocalAppServer(private val appContext: Context) {
                     syncState = "error"
                 }
             } finally {
-                if (plImportState != "running") {
+                if (plImportState != "running" && autoTagState != "running") {
+                    DownloadForegroundService.stop(appContext)
+                }
+            }
+        }
+    }
+
+    // ===================== ONLINE AUTO-TAG & BPM (MUSICBRAINZ + DEEZER + ITUNES) =====================
+    private fun buildAutoTagStatusJson(): JSONObject = JSONObject()
+        .put("state", autoTagState)
+        .put("current", autoTagCurrent)
+        .put("total", autoTagTotal)
+        .put("currentTitle", autoTagCurrentTitle)
+        .put("updated", autoTagUpdated)
+        .put("skipped", autoTagSkipped)
+        .put("failed", autoTagFailed)
+        .put("error", autoTagError)
+
+    private fun cleanAutoTagTitle(title: String): String {
+        var t = title.replace(
+            Regex("[\\(\\[][^\\)\\]]*(official|lyric|audio|video|hd|4k|visualizer|remaster|explicit|clean|slowed|reverb|sped\\s*up|nightcore|feat\\.?|ft\\.?)[^\\)\\]]*[\\)\\]]", RegexOption.IGNORE_CASE),
+            " "
+        )
+        t = t.replace(Regex("\\s+(feat\\.?|ft\\.?)\\s+.*$", RegexOption.IGNORE_CASE), "")
+        return t.replace(Regex("\\s+"), " ").trim()
+    }
+
+    private fun findSongMoodsAndBpm(title: String, artist: String, respectRateLimit: Boolean): JSONObject {
+        val cleanTitle = cleanAutoTagTitle(title)
+        val cleanArtist = artist.replace(Regex("\\s*-\\s*Topic$"), "").trim()
+        if (cleanTitle.isEmpty()) {
+            return JSONObject().put("moods", JSONArray()).put("bpm", 0).put("rawTags", JSONArray()).put("source", "")
+        }
+
+        val rawTags = LinkedHashSet<String>()
+        val sources = LinkedHashSet<String>()
+        var bpm = 0
+
+        fun addRawTag(v: String?) {
+            val c = v?.trim()?.lowercase().orEmpty()
+            if (c.length in 2..40) rawTags.add(c)
+        }
+
+        // 1. Deezer API (BPM + genre)
+        try {
+            val dzQ = if (cleanArtist.isNotEmpty()) "$cleanArtist $cleanTitle" else cleanTitle
+            val dzRaw = httpGet("https://api.deezer.com/search?q=${urlEnc(dzQ)}&limit=3", null, 7000)
+            if (dzRaw != null) {
+                val data = JSONObject(dzRaw).optJSONArray("data")
+                if (data != null && data.length() > 0) {
+                    val first = data.getJSONObject(0)
+                    val trackId = first.optLong("id", 0L)
+                    if (trackId > 0L) {
+                        val trRaw = httpGet("https://api.deezer.com/track/$trackId", null, 7000)
+                        if (trRaw != null) {
+                            val trObj = JSONObject(trRaw)
+                            val b = trObj.optDouble("bpm", 0.0)
+                            if (b > 20.0) {
+                                bpm = Math.round(b).toInt()
+                                sources.add("Deezer")
+                            }
+                            val albId = trObj.optJSONObject("album")?.optLong("id", 0L)
+                                ?: first.optJSONObject("album")?.optLong("id", 0L) ?: 0L
+                            if (albId > 0L) {
+                                val alRaw = httpGet("https://api.deezer.com/album/$albId", null, 6000)
+                                if (alRaw != null) {
+                                    val gArr = JSONObject(alRaw).optJSONObject("genres")?.optJSONArray("data")
+                                    if (gArr != null) {
+                                        for (i in 0 until gArr.length()) {
+                                            addRawTag(gArr.optJSONObject(i)?.optString("name"))
+                                        }
+                                        if (gArr.length() > 0) sources.add("Deezer")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 2. MusicBrainz API (community listener tags)
+        try {
+            if (respectRateLimit) Thread.sleep(950)
+            val escT = cleanTitle.replace("\"", "")
+            val escA = cleanArtist.replace("\"", "")
+            val mbQ = if (escA.isNotEmpty()) "recording:\"$escT\" AND artist:\"$escA\"" else "recording:\"$escT\""
+            val mbHeaders = hashMapOf(
+                "User-Agent" to "PulseMusicPlayer/3.1 (https://github.com/pulse-music)",
+                "Accept" to "application/json"
+            )
+            val mbRaw = httpGet("https://musicbrainz.org/ws/2/recording/?query=${urlEnc(mbQ)}&limit=3&fmt=json", mbHeaders, 7000)
+            if (mbRaw != null) {
+                val recs = JSONObject(mbRaw).optJSONArray("recordings")
+                if (recs != null && recs.length() > 0) {
+                    var gotMbTag = false
+                    var firstArtistId = ""
+                    for (i in 0 until minOf(2, recs.length())) {
+                        val rec = recs.optJSONObject(i) ?: continue
+                        if (firstArtistId.isEmpty()) {
+                            firstArtistId = rec.optJSONArray("artist-credit")?.optJSONObject(0)
+                                ?.optJSONObject("artist")?.optString("id", "").orEmpty()
+                        }
+                        val tags = rec.optJSONArray("tags") ?: continue
+                        val list = ArrayList<Pair<String, Int>>()
+                        for (j in 0 until tags.length()) {
+                            val tg = tags.optJSONObject(j) ?: continue
+                            val nm = tg.optString("name", "").trim()
+                            if (nm.isNotEmpty()) list.add(nm to tg.optInt("count", 1))
+                        }
+                        list.sortedByDescending { it.second }.take(8).forEach {
+                            addRawTag(it.first); gotMbTag = true
+                        }
+                    }
+                    if (!gotMbTag && firstArtistId.isNotEmpty()) {
+                        if (respectRateLimit) Thread.sleep(950)
+                        val artRaw = httpGet("https://musicbrainz.org/ws/2/artist/$firstArtistId?inc=tags&fmt=json", mbHeaders, 7000)
+                        if (artRaw != null) {
+                            val tags = JSONObject(artRaw).optJSONArray("tags")
+                            if (tags != null) {
+                                val list = ArrayList<Pair<String, Int>>()
+                                for (j in 0 until tags.length()) {
+                                    val tg = tags.optJSONObject(j) ?: continue
+                                    val nm = tg.optString("name", "").trim()
+                                    if (nm.isNotEmpty()) list.add(nm to tg.optInt("count", 1))
+                                }
+                                list.sortedByDescending { it.second }.take(8).forEach {
+                                    addRawTag(it.first); gotMbTag = true
+                                }
+                            }
+                        }
+                    }
+                    if (gotMbTag) sources.add("MusicBrainz")
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 3. iTunes Search API fallback
+        if (rawTags.size < 2) {
+            try {
+                val itQ = if (cleanArtist.isNotEmpty()) "$cleanArtist $cleanTitle" else cleanTitle
+                val itRaw = httpGet("https://itunes.apple.com/search?term=${urlEnc(itQ)}&entity=song&limit=2", null, 6000)
+                if (itRaw != null) {
+                    val res = JSONObject(itRaw).optJSONArray("results")
+                    if (res != null && res.length() > 0) {
+                        val g = res.optJSONObject(0)?.optString("primaryGenreName", "").orEmpty()
+                        if (g.isNotEmpty()) {
+                            addRawTag(g)
+                            sources.add("iTunes")
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        val titleLower = "$title $artist".lowercase()
+        if (Regex("phonk").containsMatchIn(titleLower)) addRawTag("phonk")
+        if (Regex("lo-?fi|chillhop").containsMatchIn(titleLower)) addRawTag("lofi")
+        if (Regex("slowed|reverb").containsMatchIn(titleLower)) { addRawTag("chill"); addRawTag("night") }
+        if (Regex("nightcore|sped\\s*up").containsMatchIn(titleLower)) { addRawTag("nightcore"); addRawTag("energetic") }
+
+        val scores = linkedMapOf(
+            "Phonk" to 0, "Lofi" to 0, "Chill" to 0, "Noční jízda" to 0, "Smutné" to 0,
+            "Gym" to 0, "Energie" to 0, "Party" to 0, "Focus" to 0, "Gaming" to 0
+        )
+        fun addScore(k: String, d: Int) { scores[k] = (scores[k] ?: 0) + d }
+
+        for (t in rawTags) {
+            if (Regex("phonk|memphis").containsMatchIn(t)) { addScore("Phonk", 5); addScore("Gym", 2) }
+            if (Regex("lo-?fi|chillhop|study\\s*beat").containsMatchIn(t)) { addScore("Lofi", 5); addScore("Chill", 2); addScore("Focus", 2) }
+            if (Regex("chill|ambient|downtempo|dream|calm|relax|soft|acoustic|bossa|lounge|folk").containsMatchIn(t)) addScore("Chill", 4)
+            if (Regex("synthwave|retrowave|darkwave|vaporwave|night|midnight|cyberpunk|outrun|coldwave|atmospheric|shoegaze|dark\\s*pop|trap\\s*soul|alt\\s*r&b").containsMatchIn(t)) addScore("Noční jízda", 4)
+            if (Regex("sad|melanchol|emo|depress|heartbreak|ballad|slowcore|post-punk|gothic|grunge").containsMatchIn(t)) addScore("Smutné", 4)
+            if (Regex("workout|gym|hardstyle|hardcore|metal|thrash|drill|aggressive|rage|industrial").containsMatchIn(t)) { addScore("Gym", 4); addScore("Energie", 2) }
+            if (Regex("energetic|upbeat|hype|drum\\s*and\\s*bass|dnb|dubstep|punk|rock|alternative|rap|hip[\\s/-]?hop|trap").containsMatchIn(t)) addScore("Energie", 3)
+            if (Regex("party|dance|club|house|disco|eurodance|reggaeton|funk|latin|edm").containsMatchIn(t)) addScore("Party", 4)
+            if (Regex("study|focus|instrumental|classical|piano|soundtrack|score|minimal|post-rock|jazz").containsMatchIn(t)) addScore("Focus", 4)
+            if (Regex("gaming|video\\s*game|chiptune|glitch|future\\s*bass|hyperpop|nightcore|synthpop|electro").containsMatchIn(t)) addScore("Gaming", 3)
+            if (Regex("^pop$|dance\\s*pop|k-?pop").containsMatchIn(t)) {
+                if (bpm >= 114) addScore("Party", 3) else if (bpm in 1..95) { addScore("Chill", 2); addScore("Smutné", 1) } else addScore("Energie", 2)
+            }
+            if (Regex("r&b|rnb|soul").containsMatchIn(t)) {
+                if (bpm in 1..102) { addScore("Chill", 3); addScore("Noční jízda", 2) } else addScore("Chill", 2)
+            }
+            if (Regex("electronic").containsMatchIn(t)) {
+                if (bpm >= 128) { addScore("Gaming", 2); addScore("Energie", 2) } else if (bpm in 1..105) addScore("Noční jízda", 3) else addScore("Party", 2)
+            }
+        }
+
+        if (bpm >= 142) { addScore("Energie", 2); addScore("Gym", 2) }
+        else if (bpm >= 122) { addScore("Energie", 1); addScore("Party", 1) }
+        else if (bpm in 96..121) addScore("Noční jízda", 1)
+        else if (bpm in 1..95) addScore("Chill", 2)
+
+        var picked = scores.entries.filter { it.value >= 2 }.sortedByDescending { it.value }.take(3).map { it.key }
+        if (picked.isEmpty()) {
+            picked = scores.entries.filter { it.value > 0 }.sortedByDescending { it.value }.take(2).map { it.key }
+        }
+
+        val moodsArr = JSONArray()
+        picked.forEach { moodsArr.put(it) }
+        val rawArr = JSONArray()
+        rawTags.take(8).forEach { rawArr.put(it) }
+
+        return JSONObject()
+            .put("moods", moodsArr)
+            .put("bpm", bpm)
+            .put("rawTags", rawArr)
+            .put("source", sources.joinToString(" + "))
+    }
+
+    private fun startAutoTagAll(onlyMissing: Boolean, overwrite: Boolean) {
+        autoTagState = "running"
+        autoTagCurrent = 0
+        autoTagTotal = 0
+        autoTagCurrentTitle = "Spouštím automatické tagování..."
+        autoTagUpdated = 0
+        autoTagSkipped = 0
+        autoTagFailed = 0
+        autoTagError = ""
+        autoTagCancelRequested = false
+
+        DownloadForegroundService.update(
+            appContext, "autotag", "Pulse – Auto-tag (Nálady & BPM)",
+            "Připravuji skladby...", 0, 0, true
+        )
+
+        val pool = executor ?: return
+        pool.execute {
+            try {
+                val snapshot = synchronized(jsonLock) { readJsonArray(songsJsonFile) }
+                autoTagTotal = snapshot.length()
+                for (i in 0 until snapshot.length()) {
+                    if (autoTagCancelRequested) break
+                    autoTagCurrent = i + 1
+                    val item = snapshot.getJSONObject(i)
+                    val sid = item.optString("id")
+                    val title = item.optString("title", "Skladba ${i + 1}")
+                    val artist = item.optString("artist", "")
+                    autoTagCurrentTitle = if (artist.isNotBlank()) "$artist – $title" else title
+
+                    DownloadForegroundService.update(
+                        appContext, "autotag", "Auto-tag ($autoTagCurrent/$autoTagTotal)",
+                        autoTagCurrentTitle, autoTagCurrent, autoTagTotal, false
+                    )
+
+                    val hasMoods = (item.optJSONArray("moods")?.length() ?: 0) > 0
+                    val hasBpm = item.optInt("bpm", 0) > 0
+                    if (onlyMissing && hasMoods && hasBpm) {
+                        autoTagSkipped++
+                        continue
+                    }
+
+                    try {
+                        val res = findSongMoodsAndBpm(title, artist, true)
+                        if (autoTagCancelRequested) break
+                        val foundMoods = res.optJSONArray("moods") ?: JSONArray()
+                        val foundBpm = res.optInt("bpm", 0)
+                        if (foundMoods.length() > 0 || foundBpm > 0) {
+                            synchronized(jsonLock) {
+                                val arr = readJsonArray(songsJsonFile)
+                                for (k in 0 until arr.length()) {
+                                    val target = arr.getJSONObject(k)
+                                    if (target.optString("id") == sid) {
+                                        if (foundMoods.length() > 0) {
+                                            val merged = JSONArray()
+                                            val seen = HashSet<String>()
+                                            if (!overwrite) {
+                                                target.optJSONArray("moods")?.let { old ->
+                                                    for (j in 0 until old.length()) {
+                                                        val v = old.optString(j).trim()
+                                                        if (v.isNotEmpty() && seen.add(v.lowercase())) merged.put(v)
+                                                    }
+                                                }
+                                            }
+                                            for (j in 0 until foundMoods.length()) {
+                                                val v = foundMoods.optString(j).trim()
+                                                if (v.isNotEmpty() && seen.add(v.lowercase())) merged.put(v)
+                                            }
+                                            target.put("moods", merged)
+                                        }
+                                        if (foundBpm > 0 && (overwrite || target.optInt("bpm", 0) <= 0)) {
+                                            target.put("bpm", foundBpm)
+                                        }
+                                        break
+                                    }
+                                }
+                                songsJsonFile.writeText(arr.toString(), StandardCharsets.UTF_8)
+                            }
+                            autoTagUpdated++
+                        } else {
+                            autoTagSkipped++
+                        }
+                    } catch (_: Exception) {
+                        autoTagFailed++
+                    }
+                }
+                autoTagCurrentTitle = if (autoTagCancelRequested) "Zrušeno" else "Hotovo"
+                autoTagState = if (autoTagCancelRequested) "cancelled" else "done"
+            } catch (e: Exception) {
+                autoTagError = e.message ?: "Auto-tagování selhalo."
+                autoTagState = if (autoTagCancelRequested) "cancelled" else "error"
+            } finally {
+                if (plImportState != "running" && syncState != "running") {
                     DownloadForegroundService.stop(appContext)
                 }
             }
