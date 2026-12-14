@@ -1457,10 +1457,12 @@ let syncPollTimer = null;
 let lastCornerKind = "playlist";
 const BG_RING_CIRC = 97.4;
 
+let bgCornerHideTimer = null;
+
 function updateBgTaskCorner(kind, st) {
   const fab = $("bgTaskCorner"); if (!fab) return;
   if (!st || st.state === "idle") {
-    if (lastCornerKind === kind) fab.style.display = "none";
+    if (lastCornerKind === kind) { clearTimeout(bgCornerHideTimer); bgCornerHideTimer = null; fab.style.display = "none"; }
     return;
   }
   lastCornerKind = kind;
@@ -1486,6 +1488,20 @@ function updateBgTaskCorner(kind, st) {
     $("bgDlCornerSub").textContent = st.state === "running"
       ? (st.total > 0 ? `${st.current}/${st.total} (${pct}%) • ${st.currentTitle || ""}` : (st.currentTitle || "Načítám..."))
       : st.state === "done" ? `${st.downloaded} nových • klepni` : (st.error || `Staženo ${st.downloaded}`);
+  }
+
+  clearTimeout(bgCornerHideTimer);
+  if (st.state === "done" || st.state === "error" || st.state === "cancelled") {
+    const dismissUrl = kind === "sync" ? "/api/sync/dismiss" : kind === "autotag" ? "/api/auto-tag-dismiss" : "/api/playlist-import-dismiss";
+    bgCornerHideTimer = setTimeout(() => {
+      if (lastCornerKind === kind) {
+        fab.style.display = "none";
+        fetch(dismissUrl, { method: "POST" }).catch(() => {});
+      }
+      bgCornerHideTimer = null;
+    }, 5000);
+  } else {
+    bgCornerHideTimer = null;
   }
 }
 
