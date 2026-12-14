@@ -132,7 +132,7 @@ const PATCH_NOTES = [
     date: "Aktuální verze",
     items: [
       "<strong>Vyhledávání na YouTube přímo v Pulse:</strong> V okně Přidat písničku najdeš skladbu podle názvu s náhledy a stáhneš ji na jedno klepnutí bez kopírování odkazů.",
-      "<strong>Nálady, Oblíbené &amp; Chytré playlisty:</strong> Přidávej skladbám nálady/tagy a srdíčka a vytvářej chytré playlisty s automatickým filtrováním.",
+      "<strong>Nálady, BPM &amp; Chytré playlisty:</strong> Přidávej skladbám nálady/tagy a BPM (včetně hromadného Auto-tagu v Nastavení) a vytvářej chytré playlisty s automatickým filtrováním.",
       "<strong>Synchronizace PC ↔ Mobil (Wi-Fi i mobilní data):</strong> Obousměrné sloučení skladeb, playlistů, nálad i statistik přes lokální Wi-Fi nebo šifrovaný HTTPS tunel pro mobilní data.",
       "<strong>Rozšířené statistiky &amp; Pulse Wrapped:</strong> Graf denní a hodinové aktivity (7 / 30 dní), denní série (streak), Top interpreti, poslech podle nálad a sdílitelná karta Pulse Wrapped.",
       "<strong>Stahování playlistů i při vypnuté obrazovce / sleep:</strong> Nativní Android Foreground Service s průběhem v notifikacích a plovoucím indikátorem v rohu aplikace — okno stahování můžeš kdykoliv zavřít a volně používat appku.",
@@ -368,7 +368,6 @@ function evaluateSmartRules(rules) {
   const minBpm = Math.max(0, Number(rules.minBpm || 0));
   const maxBpm = Math.max(0, Number(rules.maxBpm || 0));
   let list = state.songs.filter((s) => {
-    if (rules.favoriteOnly && !s.favorite) return false;
     if (rules.hasLyrics && !s.lyrics?.trim()) return false;
     if (artistQ && !String(s.artist || "").toLowerCase().includes(artistQ)) return false;
     if (minPlays > 0 && getSongStat(s.id).playCount < minPlays) return false;
@@ -1779,7 +1778,6 @@ function songRowHtml(song, opts = {}) {
         </div>
         <div class="row-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")}${song.album ? ` • ${escapeHtml(song.album)}` : ""}</div>
         <div class="row-badges">
-          ${song.favorite ? `<span class="tiny-badge" style="color:#f43f5e;border-color:rgba(244,63,94,0.35);">♥</span>` : ""}
           ${Number(song.bpm || 0) > 0 ? `<span class="tiny-badge">${Number(song.bpm)} BPM</span>` : ""}
           ${hasLrc ? `<span class="tiny-badge synced">LRC</span>` : hasLyrics ? `<span class="tiny-badge">Lyrics</span>` : ""}
           ${timeBadge}
@@ -1795,12 +1793,10 @@ function songCardHtml(song) {
   const isCurrent = state.playingId === song.id;
   const st = getSongStat(song.id);
   const timePill = st.totalSeconds >= 60 ? `<span class="card-time-pill">${formatListenMinutes(st.totalSeconds)}</span>` : "";
-  const favDot = song.favorite ? `<span class="card-fav-dot">${ICONS.heart(12, true)}</span>` : "";
   return `
     <div class="song-card${isCurrent ? " playing" : ""}" data-song-id="${escapeHtml(song.id)}">
       <div class="card-cover">
         ${renderCoverHtml(song, 34)}
-        ${favDot}
         ${timePill}
         <button type="button" class="card-play-fab" data-play-id="${escapeHtml(song.id)}" title="Přehrát">
           ${isPlaying ? ICONS.pause(16) : ICONS.play(16)}
@@ -1832,9 +1828,7 @@ function renderMoodFilterRow() {
 function renderLibrary() {
   renderMoodFilterRow();
   let list = sortSongsList(state.songs);
-  if (state.libraryMode === "favorites") {
-    list = list.filter((s) => Boolean(s.favorite));
-  } else if (state.libraryMode === "top") {
+  if (state.libraryMode === "top") {
     list = [...state.songs]
       .filter((s) => { const st = getSongStat(s.id); return st.totalSeconds > 0 || st.playCount > 0; })
       .sort((a, b) => {
@@ -2944,7 +2938,6 @@ function renderNowPlaying() {
   const statSuffix = st.totalSeconds >= 60 ? formatListenMinutes(st.totalSeconds) : "";
   $("npTitle").textContent = song.title || "Bez názvu";
   $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album, bpmSuffix, statSuffix].filter(Boolean).join(" • ");
-  if ($("npFavBtn")) $("npFavBtn").classList.toggle("active", Boolean(song.favorite));
   $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
 
   const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${state.settings.lightweightMode ? 1 : 0}`;
@@ -3837,7 +3830,6 @@ function openSongActionSheet(songId, fromPlaylist = false) {
   $("actionSheetList").innerHTML = `
     <button type="button" class="action-item" data-act="play">${ICONS.play(17)}<span>Přehrát</span></button>
     <button type="button" class="action-item" data-act="upnext">${ICONS.next(17)}<span>Přehrát jako další</span></button>
-    <button type="button" class="action-item" data-act="fav">${ICONS.heart(17, Boolean(song.favorite))}<span>${song.favorite ? "Odebrat z oblíbených" : "Přidat do oblíbených"}</span></button>
     <button type="button" class="action-item" data-act="moods">${ICONS.tag(17)}<span>Nálady / Tagy</span></button>
     <button type="button" class="action-item" data-act="add-to-pl">${ICONS.plus(18)}<span>Přidat do playlistu</span></button>
     ${activePl && !activePl.smart ? `<button type="button" class="action-item danger" data-act="remove-from-pl">${ICONS.close(17)}<span>Odebrat z playlistu</span></button>` : ""}
@@ -3981,7 +3973,6 @@ function openAddModal() {
   $("modalTitle").textContent = "Přidat písničku";
   $("saveSongBtn").textContent = "Uložit písničku";
   $("songForm").reset();
-  $("favoriteInput").checked = false;
   $("bpmInput").value = "";
   renderMoodPickerChips("songMoodPicker", state.modalSelectedMoods);
   $("urlImportBox").style.display = "flex";
@@ -4012,7 +4003,6 @@ function openEditModal(id) {
   $("artistInput").value = song.artist || "";
   $("albumInput").value = song.album || "";
   $("lyricsInput").value = song.lyrics || "";
-  $("favoriteInput").checked = Boolean(song.favorite);
   $("bpmInput").value = Number(song.bpm || 0) > 0 ? String(Number(song.bpm)) : "";
   renderMoodPickerChips("songMoodPicker", state.modalSelectedMoods);
   $("audioFileLabel").textContent = song.audioFile ? "Audio nahrané (klepni pro výměnu)" : "Vybrat audio soubor";
@@ -4115,7 +4105,6 @@ async function saveSong(e) {
     const payload = {
       title, artist, album: $("albumInput").value.trim(), lyrics: $("lyricsInput").value,
       moods: [...state.modalSelectedMoods],
-      favorite: Boolean($("favoriteInput").checked),
       bpm: Math.max(0, Math.min(350, Number($("bpmInput").value || 0) || 0)),
       stagingToken: !state.editingId ? state.stagingToken : null,
       useStagedAudio: !state.pendingAudioFile,
@@ -4367,21 +4356,7 @@ function renderAddToPlaylistChecklist() {
   }).join("");
 }
 
-// ===================== FAVORITES, QUICK MOODS & SMART PLAYLISTS =====================
-async function toggleSongFavorite(id) {
-  const s = getSongById(id); if (!s || !state.serverAvailable) return;
-  const nextFav = !s.favorite;
-  try {
-    const r = await fetch(`/api/songs/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ favorite: nextFav }) });
-    if (!r.ok) throw new Error();
-    const upd = await r.json(); upd._ts = s._ts || Date.now();
-    const idx = state.songs.findIndex((x) => x.id === id); if (idx >= 0) state.songs[idx] = upd;
-    rebuildSongIndex(); triggerHaptic("light");
-    renderAllSongLists(); renderNowPlaying();
-    showToast(nextFav ? `„${s.title}“ v oblíbených` : "Odebráno z oblíbených");
-  } catch { showToast("Chyba ukládání", true); }
-}
-
+// ===================== QUICK MOODS & SMART PLAYLISTS =====================
 function openQuickMoodsSheet(id) {
   const s = getSongById(id); if (!s) return;
   state.quickMoodSongId = id;
@@ -4510,7 +4485,6 @@ function readSmartRulesFromForm() {
     maxBpm: Math.max(0, Number($("smartPlMaxBpmInput").value || 0)),
     sortBy: state.smartModalSortBy || "newest",
     limit: Math.max(0, Number($("smartPlLimitInput").value || 0)),
-    favoriteOnly: Boolean($("smartPlFavOnly").checked),
     hasLyrics: Boolean($("smartPlHasLyrics").checked),
   };
 }
@@ -4536,7 +4510,6 @@ function openSmartPlaylistSheet(plId = null) {
   $("smartPlMinBpmInput").value = Number(r.minBpm || 0);
   $("smartPlMaxBpmInput").value = Number(r.maxBpm || 0);
   $("smartPlLimitInput").value = Number(r.limit || 0);
-  $("smartPlFavOnly").checked = Boolean(r.favoriteOnly);
   $("smartPlHasLyrics").checked = Boolean(r.hasLyrics);
   renderMoodPickerChips("smartPlMoodPicker", state.smartModalMoods);
   updateSmartPlaylistPreview();
@@ -5036,7 +5009,6 @@ on("moodFilterRow", "click", (e) => {
   triggerHaptic("light");
   renderLibrary();
 });
-on("npFavBtn", "click", () => { const id = state.playingId || state.selectedId; if (id) toggleSongFavorite(id); });
 on("newSmartPlaylistBtn", "click", () => openSmartPlaylistSheet(null));
 ["closeSmartPlBtn", "cancelSmartPlBtn"].forEach((id) => on(id, "click", () => $("smartPlaylistSheet").classList.remove("open")));
 on("smartPlaylistSheet", "click", (e) => { if (e.target === $("smartPlaylistSheet")) $("smartPlaylistSheet").classList.remove("open"); });
@@ -5047,7 +5019,7 @@ on("smartPlMoodPicker", "click", (e) => {
   renderMoodPickerChips("smartPlMoodPicker", state.smartModalMoods);
   updateSmartPlaylistPreview();
 });
-["smartPlArtistInput", "smartPlMinPlaysInput", "smartPlMinBpmInput", "smartPlMaxBpmInput", "smartPlLimitInput", "smartPlFavOnly", "smartPlHasLyrics"].forEach((id) => {
+["smartPlArtistInput", "smartPlMinPlaysInput", "smartPlMinBpmInput", "smartPlMaxBpmInput", "smartPlLimitInput", "smartPlHasLyrics"].forEach((id) => {
   on(id, "input", updateSmartPlaylistPreview); on(id, "change", updateSmartPlaylistPreview);
 });
 on("smartPlMoodModeTrigger", "click", () => {
@@ -5718,7 +5690,6 @@ on("actionSheet", "click", (e) => {
   closeActionSheet();
   if (act === "play") { togglePlaySong(id); openNowPlaying("player"); }
   if (act === "upnext") enqueueUpNext(id);
-  if (act === "fav") toggleSongFavorite(id);
   if (act === "moods") openQuickMoodsSheet(id);
   if (act === "add-to-pl") openAddToPlaylistModal(id);
   if (act === "remove-from-pl" && state.activePlaylistId) { toggleSongInPlaylist(state.activePlaylistId, id, false); showToast("Odebráno z playlistu"); }
