@@ -1781,7 +1781,6 @@ function songRowHtml(song, opts = {}) {
         <div class="row-badges">
           ${song.favorite ? `<span class="tiny-badge" style="color:#f43f5e;border-color:rgba(244,63,94,0.35);">♥</span>` : ""}
           ${Number(song.bpm || 0) > 0 ? `<span class="tiny-badge">${Number(song.bpm)} BPM</span>` : ""}
-          ${Array.isArray(song.moods) && song.moods.length ? `<span class="tiny-badge" style="color:var(--accent2-text);">${escapeHtml(song.moods[0])}</span>` : ""}
           ${hasLrc ? `<span class="tiny-badge synced">LRC</span>` : hasLyrics ? `<span class="tiny-badge">Lyrics</span>` : ""}
           ${timeBadge}
         </div>
