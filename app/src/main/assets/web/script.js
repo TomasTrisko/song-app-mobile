@@ -36,6 +36,8 @@ const DEFAULT_SETTINGS = {
   lastSongTime: 0,
   githubRepo: "",
   githubToken: "",
+  syncPcUrl: "",
+  syncPin: "",
 };
 
 const GRADIENTS = [
@@ -111,8 +113,19 @@ const SELECT_OPTIONS = {
 
 const PATCH_NOTES = [
   {
-    version: "v2.1.0 – Pulse",
+    version: "v3.0.0 – Pulse",
     date: "Aktuální verze",
+    items: [
+      "<strong>Vyhledávání na YouTube přímo v Pulse:</strong> V okně Přidat písničku najdeš skladbu podle názvu s náhledy a stáhneš ji na jedno klepnutí bez kopírování odkazů.",
+      "<strong>Nálady, Oblíbené &amp; Chytré playlisty:</strong> Přidávej skladbám nálady/tagy a srdíčka a vytvářej chytré playlisty s automatickým filtrováním.",
+      "<strong>Synchronizace PC ↔ Mobil (Wi-Fi i mobilní data):</strong> Obousměrné sloučení skladeb, playlistů, nálad i statistik přes lokální Wi-Fi nebo šifrovaný HTTPS tunel pro mobilní data.",
+      "<strong>Rozšířené statistiky &amp; Pulse Wrapped:</strong> Graf denní a hodinové aktivity (7 / 30 dní), denní série (streak), Top interpreti, poslech podle nálad a sdílitelná karta Pulse Wrapped.",
+      "<strong>Stahování playlistů i při vypnuté obrazovce / sleep:</strong> Nativní Android Foreground Service s průběhem v notifikacích a plovoucím indikátorem v rohu aplikace — okno stahování můžeš kdykoliv zavřít a volně používat appku.",
+    ],
+  },
+  {
+    version: "v2.1.0 – Pulse",
+    date: "Předchozí verze",
     items: [
       "<strong>Podpora stahování ze Spotify:</strong> Vlož odkaz na skladbu, celé album nebo veřejný playlist ze Spotify (`open.spotify.com` i `spotify.link`) — Pulse stáhne MP3 audio, oficiální čtvercový obal a synchronizované lyrics.",
       "<strong>Nastavitelné vlny a framerate (15–120 FPS):</strong> V Nastavení si můžeš vybrat styl animací na pozadí i ve Fullscreen Lyrics (Plynulé vlny, Sloupce, Vlny + Sloupce, Jemná záře) a vlastní framerate od úsporných 15 FPS až po nativních 120 FPS.",
@@ -185,7 +198,12 @@ const ICONS = {
   trash: (sz = 18) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>`,
   refresh: (sz = 15) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>`,
   image: (sz = 20) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
+  heart: (sz = 17, filled = false) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="${filled ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>`,
+  sparkle: (sz = 18) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>`,
+  tag: (sz = 17) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path><line x1="7" y1="7" x2="7.01" y2="7"></line></svg>`,
 };
+
+const PRESET_MOODS = ["Chill", "Energie", "Gym", "Focus", "Noční jízda", "Smutné", "Party", "Gaming", "Phonk", "Lofi"];
 
 function loadRawLocalSettings() {
   try {
@@ -240,7 +258,15 @@ const state = {
   fsLyricsOpen: false,
   isBackground: false,
   libraryMode: "all",
+  activeMoodFilter: "",
   stats: {},
+  statsActiveTab: "overview",
+  statsChartDays: 7,
+  editingSmartPlaylistId: null,
+  quickMoodSongId: null,
+  modalSelectedMoods: [],
+  smartModalMoods: [],
+  quickSelectedMoods: [],
   upNextQueue: [],
   shuffleHistory: [],
   shuffleCursor: -1,
@@ -307,9 +333,49 @@ function getSongById(id) {
   return songMap.get(id) || state.songs.find((s) => s.id === id) || null;
 }
 
+function getAllAvailableMoods() {
+  const set = new Set(PRESET_MOODS);
+  for (const s of state.songs) {
+    if (Array.isArray(s.moods)) s.moods.forEach((m) => { if (m && m.trim()) set.add(m.trim()); });
+  }
+  return [...set];
+}
+
+function evaluateSmartRules(rules) {
+  if (!rules || typeof rules !== "object") return [...state.songs];
+  const rMoods = Array.isArray(rules.moods) ? rules.moods.map((m) => String(m).toLowerCase()) : [];
+  const moodMode = rules.moodMode === "all" ? "all" : "any";
+  const artistQ = String(rules.artistQuery || "").trim().toLowerCase();
+  const minPlays = Math.max(0, Number(rules.minPlays || 0));
+  let list = state.songs.filter((s) => {
+    if (rules.favoriteOnly && !s.favorite) return false;
+    if (rules.hasLyrics && !s.lyrics?.trim()) return false;
+    if (artistQ && !String(s.artist || "").toLowerCase().includes(artistQ)) return false;
+    if (minPlays > 0 && getSongStat(s.id).playCount < minPlays) return false;
+    if (rMoods.length) {
+      const sMoods = (Array.isArray(s.moods) ? s.moods : []).map((m) => String(m).toLowerCase());
+      if (moodMode === "all") {
+        if (!rMoods.every((m) => sMoods.includes(m))) return false;
+      } else {
+        if (!rMoods.some((m) => sMoods.includes(m))) return false;
+      }
+    }
+    return true;
+  });
+  const sortBy = rules.sortBy || "newest";
+  if (sortBy === "top") list.sort((a, b) => (getSongStat(b.id).totalSeconds - getSongStat(a.id).totalSeconds) || (getSongStat(b.id).playCount - getSongStat(a.id).playCount));
+  else if (sortBy === "recent") list.sort((a, b) => getSongStat(b.id).lastPlayedAt - getSongStat(a.id).lastPlayedAt);
+  else if (sortBy === "title") list.sort((a, b) => (a.title || "").localeCompare(b.title || "", "cs"));
+  const lim = Math.max(0, Number(rules.limit || 0));
+  if (lim > 0) list = list.slice(0, lim);
+  return list;
+}
+
 function getPlaylistSongs(plId) {
   const pl = state.playlists.find((p) => p.id === plId);
-  if (!pl || !Array.isArray(pl.songIds)) return [];
+  if (!pl) return [];
+  if (pl.smart && pl.rules) return evaluateSmartRules(pl.rules);
+  if (!Array.isArray(pl.songIds)) return [];
   return pl.songIds.map((id) => songMap.get(id)).filter(Boolean);
 }
 
@@ -697,13 +763,23 @@ document.addEventListener("focusin", (e) => {
   }
 });
 
+window.handleAndroidResume = function () {
+  if (state.serverAvailable) {
+    pollPlaylistImportStatus(true);
+    pollSyncStatus(true);
+  }
+};
+
 window.handleAndroidBack = function () {
   const sheets = [
     "lyricActionSheet",
     "customSelectSheet",
     "duplicateModal",
     "deleteModal",
+    "songMoodsSheet",
+    "syncSheet",
     "statsSheet",
+    "smartPlaylistSheet",
     "patchNotesSheet",
     "playlistImportSheet",
     "addToPlaylistModal",
@@ -869,6 +945,21 @@ function persistStatsToServer(immediate = false) {
   else statsSaveTimer = setTimeout(doSave, 1200);
 }
 
+function getTodayDateKey(d = new Date()) {
+  const y = d.getFullYear(), m = String(d.getMonth() + 1).padStart(2, "0"), day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function ensureStatsMeta() {
+  if (!state.stats || typeof state.stats !== "object") state.stats = {};
+  if (!state.stats._meta || typeof state.stats._meta !== "object") state.stats._meta = {};
+  if (!state.stats._meta.daily || typeof state.stats._meta.daily !== "object") state.stats._meta.daily = {};
+  if (!Array.isArray(state.stats._meta.hourly) || state.stats._meta.hourly.length !== 24) {
+    state.stats._meta.hourly = new Array(24).fill(0);
+  }
+  return state.stats._meta;
+}
+
 function startJsListeningClock() {
   if (USE_NATIVE_AUDIO || !state.playingId) return;
   const sid = state.playingId;
@@ -877,11 +968,18 @@ function startJsListeningClock() {
   jsListenStartMs = Date.now();
   if (jsPlayCountedId !== sid) {
     jsPlayCountedId = sid;
-    if (!state.stats || typeof state.stats !== "object") state.stats = {};
+    const meta = ensureStatsMeta();
     const cur = state.stats[sid] || { playCount: 0, totalSeconds: 0, lastPlayedAt: 0 };
     cur.playCount = Number(cur.playCount || 0) + 1;
     cur.lastPlayedAt = Date.now();
+    if (!cur.byDevice || typeof cur.byDevice !== "object") cur.byDevice = {};
+    if (!cur.byDevice.mobile) cur.byDevice.mobile = { playCount: 0, totalSeconds: 0 };
+    cur.byDevice.mobile.playCount = Number(cur.byDevice.mobile.playCount || 0) + 1;
     state.stats[sid] = cur;
+    const dk = getTodayDateKey();
+    const dayObj = meta.daily[dk] || { seconds: 0, plays: 0 };
+    dayObj.plays = Number(dayObj.plays || 0) + 1;
+    meta.daily[dk] = dayObj;
     persistStatsToServer(false);
     if (!state.isBackground) updateSettingsStatsPreview();
   }
@@ -895,11 +993,21 @@ function flushJsListeningTime(saveNow = true) {
   if (!sid || !start) return;
   const sec = Math.max(0, Math.min(7200, Math.floor((Date.now() - start) / 1000)));
   if (sec > 0) {
-    if (!state.stats || typeof state.stats !== "object") state.stats = {};
+    const meta = ensureStatsMeta();
     const cur = state.stats[sid] || { playCount: 0, totalSeconds: 0, lastPlayedAt: 0 };
     cur.totalSeconds = Number(cur.totalSeconds || 0) + sec;
     cur.lastPlayedAt = Date.now();
+    if (!cur.byDevice || typeof cur.byDevice !== "object") cur.byDevice = {};
+    if (!cur.byDevice.mobile) cur.byDevice.mobile = { playCount: 0, totalSeconds: 0 };
+    cur.byDevice.mobile.totalSeconds = Number(cur.byDevice.mobile.totalSeconds || 0) + sec;
     state.stats[sid] = cur;
+    const now = new Date();
+    const dk = getTodayDateKey(now);
+    const dayObj = meta.daily[dk] || { seconds: 0, plays: 0 };
+    dayObj.seconds = Number(dayObj.seconds || 0) + sec;
+    meta.daily[dk] = dayObj;
+    const hr = now.getHours();
+    meta.hourly[hr] = Number(meta.hourly[hr] || 0) + sec;
     if (saveNow) persistStatsToServer(true);
     if (!state.isBackground) updateSettingsStatsPreview();
   }
@@ -926,30 +1034,73 @@ function updateSettingsStatsPreview() {
   }
   el.textContent = totPlays > 0
     ? `Celkem ${formatListenMinutes(totSec)} poslechu • ${totPlays} přehrání`
-    : "Nejhranější skladby, nedávno hrané a celkový čas poslechu.";
+    : "Nejhranější skladby, grafy, Top interpreti a Pulse Wrapped.";
 }
 
-function renderStatsSheet() {
+function computeStatsInsights() {
   let totSec = 0, totPlays = 0, listenedCount = 0;
+  const artistMap = new Map(), moodMap = new Map();
   const enriched = state.songs.map((s) => {
     const st = getSongStat(s.id);
-    totSec += st.totalSeconds;
-    totPlays += st.playCount;
+    totSec += st.totalSeconds; totPlays += st.playCount;
     if (st.playCount > 0 || st.totalSeconds > 0) listenedCount++;
+    if (st.totalSeconds > 0 || st.playCount > 0) {
+      const aName = (s.artist || "").trim() || "Neznámý interpret";
+      const ca = artistMap.get(aName) || { name: aName, seconds: 0, plays: 0, songCount: 0 };
+      ca.seconds += st.totalSeconds; ca.plays += st.playCount; ca.songCount++;
+      artistMap.set(aName, ca);
+      const ms = Array.isArray(s.moods) ? s.moods : [];
+      for (const m of ms) {
+        const cm = moodMap.get(m) || { name: m, seconds: 0, plays: 0, songCount: 0 };
+        cm.seconds += st.totalSeconds; cm.plays += st.playCount; cm.songCount++;
+        moodMap.set(m, cm);
+      }
+    }
     return { song: s, ...st };
   });
 
+  const meta = state.stats?._meta || {};
+  const daily = meta.daily && typeof meta.daily === "object" ? meta.daily : {};
+  const hourly = Array.isArray(meta.hourly) && meta.hourly.length === 24 ? meta.hourly.map((x) => Number(x || 0)) : new Array(24).fill(0);
+  const activeDays = Object.entries(daily).filter(([, v]) => Number(v?.seconds || 0) > 0 || Number(v?.plays || 0) > 0);
+  const dailyTotalSec = activeDays.reduce((acc, [, v]) => acc + Number(v?.seconds || 0), 0);
+  const avgSecPerDay = activeDays.length ? Math.round(dailyTotalSec / activeDays.length) : 0;
+
+  let streak = 0;
+  const cursor = new Date();
+  for (let i = 0; i < 365; i++) {
+    const k = getTodayDateKey(cursor);
+    const v = daily[k];
+    if (v && (Number(v.seconds || 0) > 0 || Number(v.plays || 0) > 0)) { streak++; cursor.setDate(cursor.getDate() - 1); }
+    else if (i === 0) cursor.setDate(cursor.getDate() - 1);
+    else break;
+  }
+
+  let peakHour = -1, peakHourSec = 0;
+  hourly.forEach((sec, h) => { if (sec > peakHourSec) { peakHourSec = sec; peakHour = h; } });
+
+  const topSongs = enriched.filter((x) => x.totalSeconds > 0 || x.playCount > 0).sort((a, b) => (b.totalSeconds - a.totalSeconds) || (b.playCount - a.playCount));
+  const recentSongs = enriched.filter((x) => x.lastPlayedAt > 0).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
+  const topArtists = [...artistMap.values()].sort((a, b) => (b.seconds - a.seconds) || (b.plays - a.plays));
+  const topMoods = [...moodMap.values()].sort((a, b) => (b.seconds - a.seconds) || (b.plays - a.plays));
+
+  return { totSec, totPlays, listenedCount, streak, avgSecPerDay, peakHour, daily, hourly, topSongs, recentSongs, topArtists, topMoods };
+}
+
+function renderStatsSheet() {
+  const ins = computeStatsInsights();
+  const peakLabel = ins.peakHour >= 0 ? `${String(ins.peakHour).padStart(2, "0")}:00` : "–";
+
   $("statsSummaryGrid").innerHTML = `
-    <div class="stats-tile"><span class="stats-val">${formatListenMinutes(totSec)}</span><span class="stats-lbl">Celkem poslechu</span></div>
-    <div class="stats-tile"><span class="stats-val">${totPlays}</span><span class="stats-lbl">Přehrání</span></div>
-    <div class="stats-tile"><span class="stats-val">${listenedCount}</span><span class="stats-lbl">Poslouchaných</span></div>
+    <div class="stats-tile"><span class="stats-val">${formatListenMinutes(ins.totSec)}</span><span class="stats-lbl">Celkem</span></div>
+    <div class="stats-tile"><span class="stats-val">${ins.totPlays}</span><span class="stats-lbl">Přehrání</span></div>
+    <div class="stats-tile"><span class="stats-val">${ins.streak} d</span><span class="stats-lbl">Série dní</span></div>
+    <div class="stats-tile"><span class="stats-val">${ins.avgSecPerDay ? formatListenMinutes(ins.avgSecPerDay) : "0m"}</span><span class="stats-lbl">Průměr/den</span></div>
+    <div class="stats-tile"><span class="stats-val">${peakLabel}</span><span class="stats-lbl">Špička dne</span></div>
+    <div class="stats-tile"><span class="stats-val">${ins.listenedCount}</span><span class="stats-lbl">Skladeb</span></div>
   `;
 
-  const top = enriched
-    .filter((x) => x.totalSeconds > 0 || x.playCount > 0)
-    .sort((a, b) => (b.totalSeconds - a.totalSeconds) || (b.playCount - a.playCount))
-    .slice(0, 10);
-
+  const top = ins.topSongs.slice(0, 10);
   $("statsTopList").innerHTML = top.length
     ? top.map((x, i) => `
       <div class="stats-song-row" data-stats-play="${escapeHtml(x.song.id)}">
@@ -966,11 +1117,7 @@ function renderStatsSheet() {
       </div>`).join("")
     : `<div class="setting-desc">Zatím tu nejsou žádná data. Pusť si pár skladeb a statistiky se začnou počítat!</div>`;
 
-  const recent = enriched
-    .filter((x) => x.lastPlayedAt > 0)
-    .sort((a, b) => b.lastPlayedAt - a.lastPlayedAt)
-    .slice(0, 10);
-
+  const recent = ins.recentSongs.slice(0, 10);
   $("statsRecentList").innerHTML = recent.length
     ? recent.map((x) => `
       <div class="stats-song-row" data-stats-play="${escapeHtml(x.song.id)}">
@@ -982,6 +1129,100 @@ function renderStatsSheet() {
         <span class="tiny-badge time-stat">${formatListenMinutes(x.totalSeconds)}</span>
       </div>`).join("")
     : `<div class="setting-desc">Zatím jsi nepřehrál žádnou skladbu.</div>`;
+
+  const maxArtistSec = Math.max(1, ins.topArtists[0]?.seconds || 1);
+  $("statsTopArtistsList").innerHTML = ins.topArtists.length ? ins.topArtists.slice(0, 10).map((a, i) => {
+    const pct = Math.max(5, Math.round((a.seconds / maxArtistSec) * 100));
+    return `<div class="stats-bar-row" data-stats-artist="${escapeHtml(a.name)}">
+      <div class="stats-bar-head">
+        <span class="ellipsis" style="font-size:0.84rem;font-weight:600;"><span class="stats-rank" style="margin-right:6px;">#${i + 1}</span>${escapeHtml(a.name)}</span>
+        <span class="tiny-badge time-stat">${formatListenMinutes(a.seconds)} • ${a.plays}×</span>
+      </div>
+      <div class="stats-bar-track"><div class="stats-bar-inner" style="width:${pct}%;"></div></div>
+    </div>`;
+  }).join("") : `<div class="setting-desc">Zatím žádní poslouchaní interpreti.</div>`;
+
+  const maxMoodSec = Math.max(1, ins.topMoods[0]?.seconds || 1);
+  $("statsTopMoodsList").innerHTML = ins.topMoods.length ? ins.topMoods.slice(0, 10).map((m) => {
+    const pct = Math.max(5, Math.round((m.seconds / maxMoodSec) * 100));
+    return `<div class="stats-bar-row" data-stats-mood="${escapeHtml(m.name)}">
+      <div class="stats-bar-head">
+        <span style="font-size:0.84rem;font-weight:600;">${escapeHtml(m.name)} <span style="color:var(--text-muted);font-weight:400;">(${m.songCount})</span></span>
+        <span class="tiny-badge time-stat">${formatListenMinutes(m.seconds)} • ${m.plays}×</span>
+      </div>
+      <div class="stats-bar-track"><div class="stats-bar-inner" style="width:${pct}%;"></div></div>
+    </div>`;
+  }).join("") : `<div class="setting-desc">Označ skladby náladami/tagy a tady uvidíš přehled.</div>`;
+
+  const daysCount = state.statsChartDays || 7;
+  const daysArr = [];
+  for (let i = daysCount - 1; i >= 0; i--) {
+    const dt = new Date(); dt.setDate(dt.getDate() - i);
+    const k = getTodayDateKey(dt);
+    const v = ins.daily[k] || { seconds: 0, plays: 0 };
+    const lbl = daysCount <= 7 ? dt.toLocaleDateString("cs-CZ", { weekday: "short" }) : `${dt.getDate()}.${dt.getMonth() + 1}.`;
+    daysArr.push({ key: k, lbl, seconds: Number(v.seconds || 0), plays: Number(v.plays || 0) });
+  }
+  const maxDaySec = Math.max(60, ...daysArr.map((d) => d.seconds));
+  $("statsDailyChart").innerHTML = `<div class="bar-chart">${daysArr.map((d, idx) => {
+    const hPct = d.seconds > 0 ? Math.max(6, Math.round((d.seconds / maxDaySec) * 100)) : 2;
+    const showLbl = daysCount <= 7 || idx % 6 === 0 || idx === daysArr.length - 1;
+    return `<div class="bar-col" title="${d.key}: ${formatListenMinutes(d.seconds)}"><div class="bar-fill" style="height:${hPct}%;opacity:${d.seconds > 0 ? 1 : 0.22};"></div><span class="bar-lbl">${showLbl ? escapeHtml(d.lbl) : ""}</span></div>`;
+  }).join("")}</div>`;
+
+  const maxHrSec = Math.max(60, ...ins.hourly);
+  $("statsHourlyChart").innerHTML = `<div class="bar-chart" style="height:88px;">${ins.hourly.map((sec, h) => {
+    const hPct = sec > 0 ? Math.max(6, Math.round((sec / maxHrSec) * 100)) : 2;
+    return `<div class="bar-col"><div class="bar-fill" style="height:${hPct}%;opacity:${sec > 0 ? 1 : 0.2};"></div><span class="bar-lbl">${h % 4 === 0 ? h : ""}</span></div>`;
+  }).join("")}</div>`;
+
+  const topSong = ins.topSongs[0], topArtist = ins.topArtists[0], topMood = ins.topMoods[0];
+  const vibeDesc = ins.peakHour >= 22 || (ins.peakHour >= 0 && ins.peakHour < 5) ? "Noční sova" : ins.peakHour >= 5 && ins.peakHour < 11 ? "Ranní ptáče" : ins.peakHour >= 11 && ins.peakHour < 17 ? "Denní posluchač" : ins.peakHour >= 17 ? "Večerní pohoda" : "Začínající posluchač";
+  $("statsWrappedCard").innerHTML = `
+    <div class="wrapped-card">
+      <div class="wrapped-kicker">PULSE WRAPPED • TVŮJ PŘEHLED</div>
+      <div class="wrapped-headline">${formatListenMinutes(ins.totSec)} &amp; ${ins.totPlays} přehrání</div>
+      <div class="wrapped-grid">
+        <div class="wrapped-box">
+          <div class="wrapped-box-lbl">Top skladba</div>
+          <div class="wrapped-box-val ellipsis">${topSong ? escapeHtml(topSong.song.title) : "Zatím žádná"}</div>
+          <div class="wrapped-box-sub ellipsis">${topSong ? `${escapeHtml(topSong.song.artist || "Neznámý")} • ${formatListenMinutes(topSong.totalSeconds)}` : "–"}</div>
+        </div>
+        <div class="wrapped-box">
+          <div class="wrapped-box-lbl">Top interpret</div>
+          <div class="wrapped-box-val ellipsis">${topArtist ? escapeHtml(topArtist.name) : "Zatím žádný"}</div>
+          <div class="wrapped-box-sub">${topArtist ? `${formatListenMinutes(topArtist.seconds)} • ${topArtist.plays}×` : "–"}</div>
+        </div>
+        <div class="wrapped-box">
+          <div class="wrapped-box-lbl">Top nálada</div>
+          <div class="wrapped-box-val ellipsis">${topMood ? escapeHtml(topMood.name) : "Bez tagů"}</div>
+          <div class="wrapped-box-sub">${topMood ? formatListenMinutes(topMood.seconds) : "Přidej tagy"}</div>
+        </div>
+        <div class="wrapped-box">
+          <div class="wrapped-box-lbl">Styl &amp; série</div>
+          <div class="wrapped-box-val">${vibeDesc}</div>
+          <div class="wrapped-box-sub">Špička ${peakLabel} • ${ins.streak} d</div>
+        </div>
+      </div>
+    </div>`;
+
+  $("statsTabs").querySelectorAll(".chip").forEach((b) => b.classList.toggle("active", b.dataset.statsTab === state.statsActiveTab));
+  const pMap = { overview: "statsPanelOverview", artists: "statsPanelArtists", activity: "statsPanelActivity", wrapped: "statsPanelWrapped" };
+  Object.entries(pMap).forEach(([k, id]) => $(id)?.classList.toggle("active", state.statsActiveTab === k));
+  $("statsChartRange").querySelectorAll(".chip").forEach((b) => b.classList.toggle("active", Number(b.dataset.range) === state.statsChartDays));
+}
+
+async function shareWrappedSummary() {
+  const ins = computeStatsInsights();
+  const topSong = ins.topSongs[0], topArtist = ins.topArtists[0], topMood = ins.topMoods[0];
+  const txt = [
+    "Pulse Wrapped",
+    `Celkem: ${formatListenMinutes(ins.totSec)} (${ins.totPlays} přehrání, série ${ins.streak} dní)`,
+    topSong ? `Top skladba: ${topSong.song.artist ? `${topSong.song.artist} – ` : ""}${topSong.song.title} (${formatListenMinutes(topSong.totalSeconds)})` : "",
+    topArtist ? `Top interpret: ${topArtist.name} (${formatListenMinutes(topArtist.seconds)})` : "",
+    topMood ? `Top nálada: ${topMood.name}` : "",
+  ].filter(Boolean).join("\n");
+  await shareTextSmart(txt, "Pulse Wrapped");
 }
 
 function openStatsSheet() {
@@ -1186,9 +1427,39 @@ function setNpTab(tab) {
   if (tab === "fx") renderUpNextList();
 }
 
-// ===================== WHOLE PLAYLIST DOWNLOADER =====================
+// ===================== WHOLE PLAYLIST DOWNLOADER + CORNER PROGRESS + PC SYNC =====================
 let plImportPollTimer = null;
 let plImportLastCount = -1;
+let syncPollTimer = null;
+let lastCornerKind = "playlist";
+const BG_RING_CIRC = 97.4;
+
+function updateBgTaskCorner(kind, st) {
+  const fab = $("bgTaskCorner"); if (!fab) return;
+  if (!st || st.state === "idle") {
+    if (lastCornerKind === kind) fab.style.display = "none";
+    return;
+  }
+  lastCornerKind = kind;
+  fab.style.display = "flex";
+  fab.classList.toggle("done", st.state === "done");
+  fab.classList.toggle("error", st.state === "error" || st.state === "cancelled");
+  const pct = st.state === "done" ? 100 : (st.total > 0 ? Math.min(99, Math.round((st.current / st.total) * 100)) : 12);
+  const ring = $("bgDlRingFg");
+  if (ring) ring.style.strokeDashoffset = String(BG_RING_CIRC * (1 - pct / 100));
+
+  if (kind === "sync") {
+    $("bgDlCornerTitle").textContent = st.state === "running" ? (st.phase || "Synchronizace PC...") : st.state === "done" ? "Sync dokončen" : "Sync přerušen";
+    $("bgDlCornerSub").textContent = st.state === "running"
+      ? `${st.current}/${st.total} (${pct}%) • ${st.currentItem || ""}`
+      : (st.summary || st.error || "Klepni pro detail");
+  } else {
+    $("bgDlCornerTitle").textContent = st.state === "running" ? (st.playlistName || "Stahuji playlist...") : st.state === "done" ? `Staženo: ${st.playlistName}` : st.state === "cancelled" ? "Stahování zrušeno" : "Chyba stahování";
+    $("bgDlCornerSub").textContent = st.state === "running"
+      ? (st.total > 0 ? `${st.current}/${st.total} (${pct}%) • ${st.currentTitle || ""}` : (st.currentTitle || "Načítám..."))
+      : st.state === "done" ? `${st.downloaded} nových • klepni` : (st.error || `Staženo ${st.downloaded}`);
+  }
+}
 
 function openPlaylistImportSheet() {
   $("playlistImportSheet").classList.add("open");
@@ -1205,12 +1476,17 @@ async function pollPlaylistImportStatus(onlyIfRunning = false) {
     const res = await fetch("/api/playlist-import-status");
     if (!res.ok) return;
     const st = await res.json();
-    if (onlyIfRunning && st.state !== "running") return;
+    if (onlyIfRunning && st.state !== "running") {
+      if (st.state === "done" || st.state === "error") updateBgTaskCorner("playlist", st);
+      return;
+    }
+    updateBgTaskCorner("playlist", st);
 
     const box = $("plImportStatusBox");
     const txt = $("plImportStatusText");
     const fill = $("plImportProgressFill");
     const btn = $("startPlImportBtn");
+    const abortBtn = $("abortPlImportBtn");
 
     if (st.state === "running") {
       box.style.display = "flex";
@@ -1222,35 +1498,42 @@ async function pollPlaylistImportStatus(onlyIfRunning = false) {
         : `${st.currentTitle || "Načítám playlist..."}`;
       btn.disabled = true;
       btn.textContent = "Stahuji...";
+      if (abortBtn) abortBtn.style.display = "inline-flex";
 
       if (doneCnt !== plImportLastCount && doneCnt > 0) {
         plImportLastCount = doneCnt;
         refreshSongsAndPlaylistsOnly();
       }
       if (!plImportPollTimer) {
-        plImportPollTimer = setInterval(() => pollPlaylistImportStatus(false), 950);
+        plImportPollTimer = setInterval(() => pollPlaylistImportStatus(false), 1100);
       }
-    } else if (st.state === "done") {
+    } else if (st.state === "done" || st.state === "error" || st.state === "cancelled") {
       clearInterval(plImportPollTimer);
       plImportPollTimer = null;
+      if (abortBtn) abortBtn.style.display = "none";
       box.style.display = "flex";
-      fill.style.width = "100%";
-      txt.textContent = `Hotovo: „${st.playlistName}“ — staženo ${st.downloaded}, přeskočeno ${st.skipped}${st.failed ? `, chyby: ${st.failed}` : ""}.`;
+      fill.style.width = st.state === "done" ? "100%" : "0%";
+      txt.textContent = st.state === "done"
+        ? `Hotovo: „${st.playlistName}“ — staženo ${st.downloaded}, přeskočeno ${st.skipped}${st.failed ? `, chyby: ${st.failed}` : ""}.`
+        : st.state === "cancelled"
+        ? `Zrušeno: staženo ${st.downloaded} skladeb.`
+        : `Chyba: ${st.error || "Stahování playlistu selhalo."}`;
       btn.disabled = false;
       btn.textContent = "Stáhnout playlist";
       plImportLastCount = -1;
-      await refreshSongsAndPlaylistsOnly();
-      showToast(`Playlist „${st.playlistName}“ stažen (${st.downloaded} nových)`);
-    } else if (st.state === "error") {
-      clearInterval(plImportPollTimer);
-      plImportPollTimer = null;
-      box.style.display = "flex";
-      fill.style.width = "0%";
-      txt.textContent = `Chyba: ${st.error || "Stahování playlistu selhalo."}`;
-      btn.disabled = false;
-      btn.textContent = "Stáhnout playlist";
-      plImportLastCount = -1;
+      if (st.state === "done" || st.state === "cancelled") {
+        await refreshSongsAndPlaylistsOnly();
+        if (st.state === "done") showToast(`Playlist „${st.playlistName}“ stažen (${st.downloaded} nových)`);
+      }
     }
+  } catch {}
+}
+
+async function cancelPlaylistDownload() {
+  try {
+    await fetch("/api/playlist-import-cancel", { method: "POST" });
+    showToast("Ruším stahování...");
+    pollPlaylistImportStatus(false);
   } catch {}
 }
 
@@ -1258,8 +1541,8 @@ async function startPlaylistDownload(e) {
   e.preventDefault();
   const url = $("plImportUrlInput").value.trim();
   const playlistName = $("plImportNameInput").value.trim();
-  if (!/^https?:\/\//i.test(url)) {
-    showToast("Zadej platný odkaz na playlist (http/https).", true);
+  if (!/^(https?:\/\/|spotify:)/i.test(url)) {
+    showToast("Zadej platný odkaz na playlist (YouTube nebo Spotify).", true);
     return;
   }
   const btn = $("startPlImportBtn");
@@ -1279,14 +1562,151 @@ async function startPlaylistDownload(e) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Nepodařilo se spustit stahování playlistu.");
     clearInterval(plImportPollTimer);
-    plImportPollTimer = setInterval(() => pollPlaylistImportStatus(false), 950);
+    plImportPollTimer = setInterval(() => pollPlaylistImportStatus(false), 1100);
     pollPlaylistImportStatus(false);
-    showToast("Stahování playlistu zahájeno na pozadí");
+    showToast("Stahování běží na pozadí i při zamčeném mobilu");
   } catch (err) {
     $("plImportStatusText").textContent = `Chyba: ${err.message || "Nepodařilo se spustit stahování."}`;
     btn.disabled = false;
     btn.textContent = "Stáhnout playlist";
   }
+}
+
+// PC <-> Mobile Sync Client (talks to LocalAppServer.kt native sync engine)
+function parseSyncConnectString(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  if (s.toLowerCase().startsWith("pulse-sync://")) {
+    try {
+      const rest = s.slice("pulse-sync://".length);
+      const qIdx = rest.indexOf("?");
+      const host = (qIdx >= 0 ? rest.slice(0, qIdx) : rest).replace(/\/+$/, "");
+      const params = new URLSearchParams(qIdx >= 0 ? rest.slice(qIdx + 1) : "");
+      const proto = params.get("proto") === "https" ? "https" : "http";
+      const pin = params.get("pin") || "";
+      return { url: `${proto}://${host}`, pin };
+    } catch {}
+  }
+  const m = s.match(/https?:\/\/[^\s"'<>]+/i);
+  if (m) return { url: m[0].replace(/\/+$/, ""), pin: "" };
+  return null;
+}
+
+function openSyncSheet() {
+  $("syncPcUrlInput").value = state.settings.syncPcUrl || "";
+  $("syncPinInput").value = state.settings.syncPin || "";
+  $("syncPreviewBox").style.display = "none";
+  $("syncSheet").classList.add("open");
+  pollSyncStatus(true);
+}
+
+async function pasteSyncFromClipboard() {
+  let raw = "";
+  if (IS_NATIVE_ANDROID && typeof window.AndroidApp.getClipboardText === "function") {
+    try { raw = window.AndroidApp.getClipboardText() || ""; } catch {}
+  } else if (navigator.clipboard?.readText) {
+    try { raw = await navigator.clipboard.readText(); } catch {}
+  }
+  const parsed = parseSyncConnectString(raw);
+  if (parsed) {
+    $("syncPcUrlInput").value = parsed.url;
+    if (parsed.pin) $("syncPinInput").value = parsed.pin;
+    showToast(parsed.pin ? "Adresa i PIN vloženy" : "Adresa PC vložena");
+  } else if (/^\d{6}$/.test(raw.trim())) {
+    $("syncPinInput").value = raw.trim();
+    showToast("PIN vložen");
+  } else {
+    showToast("Ve schránce nebyl nalezen kód synchronizace.", true);
+  }
+}
+
+function getSyncUrlAndPin() {
+  let rawUrl = $("syncPcUrlInput").value.trim();
+  let pin = $("syncPinInput").value.trim();
+  const parsed = parseSyncConnectString(rawUrl);
+  if (parsed && rawUrl.toLowerCase().startsWith("pulse-sync://")) {
+    rawUrl = parsed.url;
+    $("syncPcUrlInput").value = rawUrl;
+    if (!pin && parsed.pin) { pin = parsed.pin; $("syncPinInput").value = pin; }
+  }
+  return { url: rawUrl.replace(/\/+$/, ""), pin };
+}
+
+async function previewPcSync() {
+  const { url, pin } = getSyncUrlAndPin();
+  if (!url || !pin) { showToast("Zadej adresu PC i 6místný PIN.", true); return; }
+  state.settings.syncPcUrl = url; state.settings.syncPin = pin; saveSettings(true);
+  const btn = $("syncPreviewBtn"), box = $("syncPreviewBox");
+  btn.disabled = true; btn.textContent = "Kontroluji...";
+  box.style.display = "block"; box.textContent = "Připojuji se k PC a porovnávám knihovny...";
+  try {
+    const r = await fetch("/api/sync/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, pin }) });
+    const d = await r.json();
+    if (!r.ok || d.error) throw new Error(d.error || "Nelze se připojit k PC.");
+    box.innerHTML = `Připojeno k <strong>${escapeHtml(d.pcApp || "PC")}</strong> (${d.pcSongCount} skladeb na PC, ${d.mobileSongCount} v mobilu)<br/>↓ Ke stažení z PC: <strong>${d.toDownload}</strong> • ↑ K nahrání na PC: <strong>${d.toUpload}</strong> • Shodných ke sloučení: <strong>${d.matched}</strong>`;
+    triggerHaptic("light");
+  } catch (err) {
+    box.textContent = `Chyba: ${err.message}`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Zkontrolovat";
+  }
+}
+
+async function startPcSync() {
+  const { url, pin } = getSyncUrlAndPin();
+  const mode = $("syncModeSelect").value || "merge";
+  if (!url || !pin) { showToast("Zadej adresu PC i 6místný PIN.", true); return; }
+  state.settings.syncPcUrl = url; state.settings.syncPin = pin; saveSettings(true);
+  $("syncStartBtn").disabled = true; $("syncStartBtn").textContent = "Spouštím...";
+  $("syncStatusBox").style.display = "flex"; $("syncProgressFill").style.width = "8%";
+  $("syncStatusText").textContent = "Spouštím synchronizaci s PC...";
+  try {
+    const r = await fetch("/api/sync/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, pin, mode }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || "Nepodařilo se spustit sync");
+    clearInterval(syncPollTimer);
+    syncPollTimer = setInterval(() => pollSyncStatus(false), 1000);
+    pollSyncStatus(false);
+    showToast("Synchronizace běží na pozadí");
+  } catch (err) {
+    $("syncStatusText").textContent = `Chyba: ${err.message}`;
+    $("syncStartBtn").disabled = false; $("syncStartBtn").textContent = "Sloučit knihovny";
+  }
+}
+
+async function pollSyncStatus(onlyRunning = false) {
+  try {
+    const r = await fetch("/api/sync/status"); if (!r.ok) return;
+    const st = await r.json();
+    if (onlyRunning && st.state !== "running") {
+      if (st.state === "done" || st.state === "error") updateBgTaskCorner("sync", st);
+      return;
+    }
+    updateBgTaskCorner("sync", st);
+    const box = $("syncStatusBox"), txt = $("syncStatusText"), fill = $("syncProgressFill"), btn = $("syncStartBtn"), cancelBtn = $("syncCancelBtn");
+    if (st.state === "running") {
+      box.style.display = "flex";
+      const pct = st.total > 0 ? Math.min(99, Math.round((st.current / st.total) * 100)) : 10;
+      fill.style.width = `${pct}%`;
+      txt.textContent = `${st.phase || "Synchronizuji"}: ${st.current}/${st.total} — ${st.currentItem || ""}`;
+      btn.disabled = true; btn.textContent = "Synchronizuji...";
+      if (cancelBtn) cancelBtn.style.display = "inline-flex";
+      if (!syncPollTimer) syncPollTimer = setInterval(() => pollSyncStatus(false), 1000);
+    } else if (st.state === "done" || st.state === "error" || st.state === "cancelled") {
+      clearInterval(syncPollTimer); syncPollTimer = null;
+      if (cancelBtn) cancelBtn.style.display = "none";
+      box.style.display = "flex";
+      fill.style.width = st.state === "done" ? "100%" : "0%";
+      txt.textContent = st.state === "done" ? `Hotovo! ${st.summary || ""}` : st.state === "cancelled" ? "Synchronizace zrušena." : `Chyba: ${st.error}`;
+      btn.disabled = false; btn.textContent = "Sloučit knihovny";
+      if (st.state === "done") {
+        await refreshSongsAndPlaylistsOnly();
+        try { const sr = await fetch("/api/stats"); if (sr.ok) state.stats = await sr.json(); } catch {}
+        updateSettingsStatsPreview();
+        showToast(`Synchronizace hotova (${st.downloaded}↓ / ${st.uploaded}↑)`);
+      }
+    }
+  } catch {}
 }
 
 async function refreshSongsAndPlaylistsOnly() {
@@ -1330,6 +1750,8 @@ function songRowHtml(song, opts = {}) {
         </div>
         <div class="row-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")}${song.album ? ` • ${escapeHtml(song.album)}` : ""}</div>
         <div class="row-badges">
+          ${song.favorite ? `<span class="tiny-badge" style="color:#f43f5e;border-color:rgba(244,63,94,0.35);">♥</span>` : ""}
+          ${Array.isArray(song.moods) && song.moods.length ? `<span class="tiny-badge" style="color:var(--accent2-text);">${escapeHtml(song.moods[0])}</span>` : ""}
           ${hasLrc ? `<span class="tiny-badge synced">LRC</span>` : hasLyrics ? `<span class="tiny-badge">Lyrics</span>` : ""}
           ${timeBadge}
         </div>
@@ -1344,10 +1766,12 @@ function songCardHtml(song) {
   const isCurrent = state.playingId === song.id;
   const st = getSongStat(song.id);
   const timePill = st.totalSeconds >= 60 ? `<span class="card-time-pill">${formatListenMinutes(st.totalSeconds)}</span>` : "";
+  const favDot = song.favorite ? `<span class="card-fav-dot">${ICONS.heart(12, true)}</span>` : "";
   return `
     <div class="song-card${isCurrent ? " playing" : ""}" data-song-id="${escapeHtml(song.id)}">
       <div class="card-cover">
         ${renderCoverHtml(song, 34)}
+        ${favDot}
         ${timePill}
         <button type="button" class="card-play-fab" data-play-id="${escapeHtml(song.id)}" title="Přehrát">
           ${isPlaying ? ICONS.pause(16) : ICONS.play(16)}
@@ -1363,9 +1787,25 @@ function songCardHtml(song) {
     </div>`;
 }
 
+function renderMoodFilterRow() {
+  const row = $("moodFilterRow"); if (!row) return;
+  const counts = new Map();
+  for (const s of state.songs) {
+    if (Array.isArray(s.moods)) s.moods.forEach((m) => { const t = String(m || "").trim(); if (t) counts.set(t, (counts.get(t) || 0) + 1); });
+  }
+  if (!counts.size && !state.activeMoodFilter) { row.style.display = "none"; return; }
+  const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+  row.style.display = "flex";
+  row.innerHTML = `<button type="button" class="chip ${!state.activeMoodFilter ? "active" : ""}" data-mood-filter="">Všechny nálady</button>` +
+    sorted.map(([m, c]) => `<button type="button" class="chip ${state.activeMoodFilter === m ? "active" : ""}" data-mood-filter="${escapeHtml(m)}">${escapeHtml(m)} (${c})</button>`).join("");
+}
+
 function renderLibrary() {
+  renderMoodFilterRow();
   let list = sortSongsList(state.songs);
-  if (state.libraryMode === "top") {
+  if (state.libraryMode === "favorites") {
+    list = list.filter((s) => Boolean(s.favorite));
+  } else if (state.libraryMode === "top") {
     list = [...state.songs]
       .filter((s) => { const st = getSongStat(s.id); return st.totalSeconds > 0 || st.playCount > 0; })
       .sort((a, b) => {
@@ -1376,6 +1816,10 @@ function renderLibrary() {
     list = [...state.songs]
       .filter((s) => getSongStat(s.id).lastPlayedAt > 0)
       .sort((a, b) => getSongStat(b.id).lastPlayedAt - getSongStat(a.id).lastPlayedAt);
+  }
+  if (state.activeMoodFilter) {
+    const mf = state.activeMoodFilter.toLowerCase();
+    list = list.filter((s) => Array.isArray(s.moods) && s.moods.some((m) => String(m).toLowerCase() === mf));
   }
   $("libraryCountLabel").textContent = `${state.songs.length} písniček`;
   $("offlineCountLabel").textContent = String(state.songs.length);
@@ -1408,13 +1852,14 @@ function renderPlaylists() {
     listEl.innerHTML = state.playlists.map((pl) => {
       const songs = getPlaylistSongs(pl.id);
       const firstCover = songs.find((s) => s.coverFile);
+      const isSmart = Boolean(pl.smart && pl.rules);
       return `
         <div class="playlist-card" data-open-pl="${escapeHtml(pl.id)}">
           <div class="playlist-thumb" style="background:${gradientFor(pl.id)};color:rgba(255,255,255,0.85);">
-            ${firstCover && !state.settings.lightweightMode ? `<img src="${escapeHtml(firstCover.coverFile)}" alt="" loading="lazy" decoding="async" />` : ICONS.music(22)}
+            ${firstCover && !state.settings.lightweightMode ? `<img src="${escapeHtml(firstCover.coverFile)}" alt="" loading="lazy" decoding="async" />` : (isSmart ? ICONS.sparkle(22) : ICONS.music(22))}
           </div>
           <div class="playlist-meta">
-            <div class="playlist-name ellipsis">${escapeHtml(pl.name)}</div>
+            <div class="playlist-name ellipsis">${escapeHtml(pl.name)}${isSmart ? `<span class="smart-pl-badge">SMART</span>` : ""}</div>
             <div class="playlist-count">${songs.length} písniček</div>
           </div>
           <button type="button" class="icon-pill icon-pill-sm" data-play-pl="${escapeHtml(pl.id)}" title="Přehrát">${ICONS.play(15)}</button>
@@ -1425,13 +1870,14 @@ function renderPlaylists() {
   if (state.activePlaylistId) {
     const pl = state.playlists.find((p) => p.id === state.activePlaylistId);
     if (!pl) { closePlaylistDetail(); return; }
+    const isSmart = Boolean(pl.smart && pl.rules);
     const songs = getPlaylistSongs(pl.id);
     $("plDetailName").textContent = pl.name;
-    $("plDetailCount").textContent = `${songs.length} písniček`;
+    $("plDetailCount").textContent = isSmart ? `${songs.length} písniček • Chytrý playlist` : `${songs.length} písniček`;
     $("playlistSongsList").className = "songs-list";
     $("playlistSongsList").innerHTML = songs.length
-      ? songs.map((s) => songRowHtml(s, { reorder: true })).join("")
-      : `<div class="empty-state">Tento playlist je zatím prázdný.<br/>Přidej písničky přes tlačítko možností v knihovně.</div>`;
+      ? songs.map((s) => songRowHtml(s, { reorder: !isSmart })).join("")
+      : `<div class="empty-state">${isSmart ? "Pravidlům chytrého playlistu zatím neodpovídá žádná skladba." : "Tento playlist je zatím prázdný.<br/>Přidej písničky přes tlačítko možností v knihovně."}</div>`;
   }
 }
 
@@ -1456,7 +1902,7 @@ function renderSearch() {
     if (f === "lyrics" && !(s.lyrics && s.lyrics.trim())) return false;
     if (f === "audio" && !s.audioFile) return false;
     if (!q) return true;
-    return [s.title, s.artist, s.album, s.lyrics].some((v) => String(v || "").toLowerCase().includes(q));
+    return [s.title, s.artist, s.album, s.lyrics, ...(Array.isArray(s.moods) ? s.moods : [])].some((v) => String(v || "").toLowerCase().includes(q));
   });
   list = sortSongsList(list);
   const el = $("searchResults");
@@ -2468,6 +2914,7 @@ function renderNowPlaying() {
   const statSuffix = st.totalSeconds >= 60 ? ` • ${formatListenMinutes(st.totalSeconds)}` : "";
   $("npTitle").textContent = song.title || "Bez názvu";
   $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album].filter(Boolean).join(" • ") + statSuffix;
+  if ($("npFavBtn")) $("npFavBtn").classList.toggle("active", Boolean(song.favorite));
   $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
 
   const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${state.settings.lightweightMode ? 1 : 0}`;
@@ -3356,11 +3803,14 @@ function openSongActionSheet(songId, fromPlaylist = false) {
       <div class="card-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")}</div>
       ${statLine}
     </div>`;
+  const activePl = fromPlaylist && state.activePlaylistId ? state.playlists.find((p) => p.id === state.activePlaylistId) : null;
   $("actionSheetList").innerHTML = `
     <button type="button" class="action-item" data-act="play">${ICONS.play(17)}<span>Přehrát</span></button>
     <button type="button" class="action-item" data-act="upnext">${ICONS.next(17)}<span>Přehrát jako další</span></button>
+    <button type="button" class="action-item" data-act="fav">${ICONS.heart(17, Boolean(song.favorite))}<span>${song.favorite ? "Odebrat z oblíbených" : "Přidat do oblíbených"}</span></button>
+    <button type="button" class="action-item" data-act="moods">${ICONS.tag(17)}<span>Nálady / Tagy</span></button>
     <button type="button" class="action-item" data-act="add-to-pl">${ICONS.plus(18)}<span>Přidat do playlistu</span></button>
-    ${fromPlaylist && state.activePlaylistId ? `<button type="button" class="action-item danger" data-act="remove-from-pl">${ICONS.close(17)}<span>Odebrat z playlistu</span></button>` : ""}
+    ${activePl && !activePl.smart ? `<button type="button" class="action-item danger" data-act="remove-from-pl">${ICONS.close(17)}<span>Odebrat z playlistu</span></button>` : ""}
     <button type="button" class="action-item" data-act="find-lyrics">${ICONS.search(17)}<span>Najít lyrics</span></button>
     <button type="button" class="action-item" data-act="edit">${ICONS.edit(17)}<span>Upravit písničku</span></button>
     <button type="button" class="action-item danger" data-act="delete">${ICONS.trash(17)}<span>Smazat z databáze</span></button>
@@ -3436,17 +3886,77 @@ function cleanupStaging() {
   state.stagingToken = null;
 }
 
+function renderMoodPickerChips(containerId, selectedArr) {
+  const box = $(containerId); if (!box) return;
+  const all = [...new Set([...getAllAvailableMoods(), ...selectedArr])];
+  const selSet = new Set(selectedArr.map((x) => x.toLowerCase()));
+  box.innerHTML = all.map((m) => `<button type="button" class="mood-chip ${selSet.has(m.toLowerCase()) ? "active" : ""}" data-pick-mood="${escapeHtml(m)}">${escapeHtml(m)}</button>`).join("");
+}
+
+function toggleMoodInList(list, mood) {
+  const m = String(mood || "").trim(); if (!m) return;
+  const idx = list.findIndex((x) => x.toLowerCase() === m.toLowerCase());
+  if (idx >= 0) list.splice(idx, 1); else list.push(m);
+}
+
+function setImportTab(tab) {
+  $("importModeTabs").querySelectorAll(".import-tab").forEach((b) => b.classList.toggle("active", b.dataset.importTab === tab));
+  $("importPaneSearch").style.display = tab === "yt-search" ? "flex" : "none";
+  $("importPaneUrl").style.display = tab === "url" ? "flex" : "none";
+}
+
+async function searchYoutubeTracks() {
+  if (!state.serverAvailable) { showToast("Lokální server není dostupný.", true); return; }
+  const q = $("ytSearchInput").value.trim();
+  if (!q) { showToast("Zadej název skladby nebo interpreta.", true); return; }
+  const btn = $("ytSearchBtn"), box = $("ytSearchResults"), st = $("importStatus");
+  btn.disabled = true; btn.textContent = "Hledám...";
+  box.style.display = "none";
+  st.style.display = "block"; st.style.color = "var(--text-secondary)";
+  st.textContent = `Vyhledávám „${q}“ na YouTube...`;
+  try {
+    const res = await fetch("/api/yt-search", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query: q, limit: 8 }) });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || "Vyhledávání selhalo");
+    const list = Array.isArray(d.results) ? d.results : [];
+    if (!list.length) { st.style.color = "#fde047"; st.textContent = "Žádné výsledky na YouTube."; return; }
+    st.style.display = "none";
+    box.style.display = "flex";
+    box.innerHTML = list.map((it) => `
+      <div class="yt-result-row">
+        <img class="yt-result-thumb" src="${escapeHtml(it.thumbnail || "")}" alt="" loading="lazy" />
+        <div class="yt-result-meta">
+          <div class="yt-result-title">${escapeHtml(it.title)}</div>
+          <div class="yt-result-sub">${escapeHtml(it.uploader || "YouTube")}${it.duration ? ` • ${formatTime(it.duration)}` : ""}</div>
+        </div>
+        <div class="yt-result-actions">
+          <button type="button" class="btn btn-secondary btn-xs" data-yt-pick="${escapeHtml(it.url)}">Načíst</button>
+          <button type="button" class="btn btn-primary btn-xs" data-yt-quick="${escapeHtml(it.url)}">+ Přidat</button>
+        </div>
+      </div>`).join("");
+  } catch (err) {
+    st.style.color = "#fca5a5"; st.textContent = `Chyba: ${err.message}`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Hledat";
+  }
+}
+
 function openAddModal() {
   cleanupStaging();
   state.editingId = null;
   state.pendingAudioFile = null;
   state.pendingCoverFile = null;
   state.removeCoverFlag = false;
+  state.modalSelectedMoods = [];
   $("modalTitle").textContent = "Přidat písničku";
   $("saveSongBtn").textContent = "Uložit písničku";
   $("songForm").reset();
+  $("favoriteInput").checked = false;
+  renderMoodPickerChips("songMoodPicker", state.modalSelectedMoods);
   $("urlImportBox").style.display = "flex";
   $("importStatus").style.display = "none";
+  $("ytSearchResults").style.display = "none"; $("ytSearchResults").innerHTML = "";
+  setImportTab("yt-search");
   $("audioFileLabel").textContent = "Vybrat audio soubor";
   $("coverFileLabel").textContent = "Vybrat cover obrázek";
   $("coverPreviewBox").innerHTML = ICONS.image(20);
@@ -3463,6 +3973,7 @@ function openEditModal(id) {
   state.pendingAudioFile = null;
   state.pendingCoverFile = null;
   state.removeCoverFlag = false;
+  state.modalSelectedMoods = Array.isArray(song.moods) ? [...song.moods] : [];
   $("modalTitle").textContent = "Upravit písničku";
   $("saveSongBtn").textContent = "Uložit změny";
   $("urlImportBox").style.display = "none";
@@ -3470,6 +3981,8 @@ function openEditModal(id) {
   $("artistInput").value = song.artist || "";
   $("albumInput").value = song.album || "";
   $("lyricsInput").value = song.lyrics || "";
+  $("favoriteInput").checked = Boolean(song.favorite);
+  renderMoodPickerChips("songMoodPicker", state.modalSelectedMoods);
   $("audioFileLabel").textContent = song.audioFile ? "Audio nahrané (klepni pro výměnu)" : "Vybrat audio soubor";
   $("coverFileLabel").textContent = song.coverFile ? "Cover nahraný (klepni pro výměnu)" : "Vybrat cover obrázek";
   $("coverPreviewBox").innerHTML = song.coverFile
@@ -3484,10 +3997,12 @@ function closeSongModal() {
   $("songModal").classList.remove("open");
 }
 
-async function importFromUrl() {
+async function importFromUrl(overrideUrl = null, autoSave = false) {
   if (!state.serverAvailable) { showToast("Lokální server není dostupný.", true); return; }
-  const url = $("importUrlInput").value.trim();
-  if (!/^https?:\/\//i.test(url)) { showToast("Zadej platný odkaz (http/https).", true); return; }
+  const explicitUrl = typeof overrideUrl === "string" ? overrideUrl.trim() : "";
+  const url = explicitUrl || $("importUrlInput").value.trim();
+  if (!/^(https?:\/\/|spotify:)/i.test(url)) { showToast("Zadej platný odkaz (YouTube nebo Spotify).", true); return; }
+  if (explicitUrl) $("importUrlInput").value = url;
 
   cleanupStaging();
   const btn = $("importUrlBtn"), st = $("importStatus");
@@ -3513,6 +4028,10 @@ async function importFromUrl() {
     if (data.artist) $("artistInput").value = data.artist;
     if (data.album) $("albumInput").value = data.album;
     if (data.lyrics) $("lyricsInput").value = data.lyrics;
+    if (autoSave && data.hasAudio) {
+      await saveSong({ preventDefault() {} });
+      return;
+    }
 
     const dups = findDuplicateSongs(data.title || "", data.artist || "");
     if (!data.hasAudio) {
@@ -3563,6 +4082,8 @@ async function saveSong(e) {
   try {
     const payload = {
       title, artist, album: $("albumInput").value.trim(), lyrics: $("lyricsInput").value,
+      moods: [...state.modalSelectedMoods],
+      favorite: Boolean($("favoriteInput").checked),
       stagingToken: !state.editingId ? state.stagingToken : null,
       useStagedAudio: !state.pendingAudioFile,
       useStagedCover: !state.pendingCoverFile && !state.removeCoverFlag,
@@ -3802,14 +4323,111 @@ function openAddToPlaylistModal(songId) {
 function renderAddToPlaylistChecklist() {
   const sid = state.addToPlaylistSongId;
   const el = $("playlistCheckList");
-  if (!state.playlists.length) {
-    el.innerHTML = `<div class="setting-desc">Zatím nemáš žádný playlist. Vytvoř první níže.</div>`;
+  const manualPls = state.playlists.filter((p) => !p.smart);
+  if (!manualPls.length) {
+    el.innerHTML = `<div class="setting-desc">Zatím nemáš žádný běžný playlist. Vytvoř první níže.</div>`;
     return;
   }
-  el.innerHTML = state.playlists.map((pl) => {
+  el.innerHTML = manualPls.map((pl) => {
     const has = Array.isArray(pl.songIds) && pl.songIds.includes(sid);
     return `<label class="pl-check-item"><input type="checkbox" data-pl-toggle="${escapeHtml(pl.id)}" ${has ? "checked" : ""} /><span style="flex:1;font-weight:600;">${escapeHtml(pl.name)}</span><span class="setting-desc">${(pl.songIds || []).length}</span></label>`;
   }).join("");
+}
+
+// ===================== FAVORITES, QUICK MOODS & SMART PLAYLISTS =====================
+async function toggleSongFavorite(id) {
+  const s = getSongById(id); if (!s || !state.serverAvailable) return;
+  const nextFav = !s.favorite;
+  try {
+    const r = await fetch(`/api/songs/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ favorite: nextFav }) });
+    if (!r.ok) throw new Error();
+    const upd = await r.json(); upd._ts = s._ts || Date.now();
+    const idx = state.songs.findIndex((x) => x.id === id); if (idx >= 0) state.songs[idx] = upd;
+    rebuildSongIndex(); triggerHaptic("light");
+    renderAllSongLists(); renderNowPlaying();
+    showToast(nextFav ? `„${s.title}“ v oblíbených` : "Odebráno z oblíbených");
+  } catch { showToast("Chyba ukládání", true); }
+}
+
+function openQuickMoodsSheet(id) {
+  const s = getSongById(id); if (!s) return;
+  state.quickMoodSongId = id;
+  state.quickSelectedMoods = Array.isArray(s.moods) ? [...s.moods] : [];
+  $("quickMoodsSongName").textContent = s.title;
+  $("quickMoodCustomInput").value = "";
+  renderMoodPickerChips("quickMoodPicker", state.quickSelectedMoods);
+  $("songMoodsSheet").classList.add("open");
+}
+
+async function saveQuickMoods() {
+  const id = state.quickMoodSongId; if (!id) return;
+  try {
+    const r = await fetch(`/api/songs/${id}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ moods: [...state.quickSelectedMoods] }) });
+    if (!r.ok) throw new Error();
+    const upd = await r.json(); upd._ts = getSongById(id)?._ts || Date.now();
+    const idx = state.songs.findIndex((x) => x.id === id); if (idx >= 0) state.songs[idx] = upd;
+    rebuildSongIndex(); $("songMoodsSheet").classList.remove("open"); state.quickMoodSongId = null;
+    renderAllSongLists(); showToast("Nálady uloženy");
+  } catch { showToast("Chyba ukládání nálad", true); }
+}
+
+function readSmartRulesFromForm() {
+  return {
+    moods: [...state.smartModalMoods],
+    moodMode: $("smartPlMoodMode").value || "any",
+    artistQuery: $("smartPlArtistInput").value.trim(),
+    minPlays: Math.max(0, Number($("smartPlMinPlaysInput").value || 0)),
+    sortBy: $("smartPlSortInput").value || "newest",
+    limit: Math.max(0, Number($("smartPlLimitInput").value || 0)),
+    favoriteOnly: Boolean($("smartPlFavOnly").checked),
+    hasLyrics: Boolean($("smartPlHasLyrics").checked),
+  };
+}
+
+function updateSmartPlaylistPreview() {
+  const matched = evaluateSmartRules(readSmartRulesFromForm());
+  $("smartPlPreview").textContent = `Odpovídá ${matched.length} ${matched.length === 1 ? "skladba" : matched.length >= 2 && matched.length <= 4 ? "skladby" : "skladeb"}`;
+}
+
+function openSmartPlaylistSheet(plId = null) {
+  state.editingSmartPlaylistId = plId;
+  const pl = plId ? state.playlists.find((p) => p.id === plId) : null;
+  const r = pl?.rules || {};
+  $("smartPlModalTitle").textContent = pl ? "Upravit chytrý playlist" : "Nový chytrý playlist";
+  $("smartPlNameInput").value = pl?.name || "";
+  state.smartModalMoods = Array.isArray(r.moods) ? [...r.moods] : [];
+  $("smartPlMoodMode").value = r.moodMode || "any";
+  $("smartPlArtistInput").value = r.artistQuery || "";
+  $("smartPlMinPlaysInput").value = Number(r.minPlays || 0);
+  $("smartPlSortInput").value = r.sortBy || "newest";
+  $("smartPlLimitInput").value = Number(r.limit || 0);
+  $("smartPlFavOnly").checked = Boolean(r.favoriteOnly);
+  $("smartPlHasLyrics").checked = Boolean(r.hasLyrics);
+  renderMoodPickerChips("smartPlMoodPicker", state.smartModalMoods);
+  updateSmartPlaylistPreview();
+  $("smartPlaylistSheet").classList.add("open");
+}
+
+async function saveSmartPlaylist(e) {
+  e.preventDefault();
+  const name = $("smartPlNameInput").value.trim(); if (!name) return;
+  const rules = readSmartRulesFromForm();
+  try {
+    const isEdit = Boolean(state.editingSmartPlaylistId);
+    const res = await fetch(isEdit ? `/api/playlists/${state.editingSmartPlaylistId}` : "/api/playlists", {
+      method: isEdit ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, smart: true, rules, songIds: [] }),
+    });
+    if (!res.ok) throw new Error();
+    const saved = await res.json();
+    const idx = state.playlists.findIndex((p) => p.id === saved.id);
+    if (idx >= 0) state.playlists[idx] = saved; else state.playlists.unshift(saved);
+    $("smartPlaylistSheet").classList.remove("open");
+    if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
+    renderPlaylists();
+    showToast(isEdit ? `Chytrý playlist „${saved.name}“ upraven` : `Chytrý playlist „${saved.name}“ vytvořen`);
+  } catch { showToast("Nepodařilo se uložit chytrý playlist.", true); }
 }
 
 async function createQuickPlaylist() {
@@ -4021,6 +4639,10 @@ async function loadAppData() {
   updateSettingsStatsPreview();
   renderAllSongLists();
   loadNetworkInfo();
+  if (state.serverAvailable) {
+    pollPlaylistImportStatus(true);
+    pollSyncStatus(true);
+  }
 
   let nativeAlreadyLoaded = false;
   if (USE_NATIVE_AUDIO) {
@@ -4198,6 +4820,8 @@ on("mainMenuList", "click", (e) => {
   closeMainMenu();
   if (act === "add-song") openAddModal();
   if (act === "import-playlist") openPlaylistImportSheet();
+  if (act === "sync-pc") openSyncSheet();
+  if (act === "smart-playlist") openSmartPlaylistSheet(null);
   if (act === "stats") openStatsSheet();
   if (act === "toggle-view") toggleLibraryViewMode();
   if (act === "shuffle-all") shuffleAllSongs();
@@ -4246,13 +4870,107 @@ on("libraryModeChips", "click", (e) => {
 on("openStatsBtn", "click", openStatsSheet);
 on("closeStatsBtn", "click", closeStatsSheet);
 on("statsSheet", "click", (e) => { if (e.target === $("statsSheet")) closeStatsSheet(); });
+on("shareWrappedBtn", "click", shareWrappedSummary);
+on("statsTabs", "click", (e) => {
+  const b = e.target.closest("[data-stats-tab]"); if (!b) return;
+  state.statsActiveTab = b.dataset.statsTab; triggerHaptic("light"); renderStatsSheet();
+});
+on("statsChartRange", "click", (e) => {
+  const b = e.target.closest("[data-range]"); if (!b) return;
+  state.statsChartDays = Number(b.dataset.range) || 7; renderStatsSheet();
+});
 on("statsBody", "click", (e) => {
+  const art = e.target.closest("[data-stats-artist]");
+  if (art) { closeStatsSheet(); openSearchDrawer(); $("searchInput").value = art.dataset.statsArtist; state.search = art.dataset.statsArtist; renderSearch(); return; }
+  const md = e.target.closest("[data-stats-mood]");
+  if (md) { closeStatsSheet(); switchTab("Library"); state.activeMoodFilter = md.dataset.statsMood; renderLibrary(); return; }
   const row = e.target.closest("[data-stats-play]");
   if (!row) return;
   const id = row.dataset.statsPlay;
   closeStatsSheet();
   togglePlaySong(id, null);
   openNowPlaying("player");
+});
+
+// Moods Filter, Quick Moods, Smart Playlists, YT Search, PC Sync & Corner Progress Badge
+on("moodFilterRow", "click", (e) => {
+  const c = e.target.closest("[data-mood-filter]"); if (!c) return;
+  state.activeMoodFilter = c.dataset.moodFilter || "";
+  triggerHaptic("light");
+  renderLibrary();
+});
+on("npFavBtn", "click", () => { const id = state.playingId || state.selectedId; if (id) toggleSongFavorite(id); });
+on("newSmartPlaylistBtn", "click", () => openSmartPlaylistSheet(null));
+["closeSmartPlBtn", "cancelSmartPlBtn"].forEach((id) => on(id, "click", () => $("smartPlaylistSheet").classList.remove("open")));
+on("smartPlaylistSheet", "click", (e) => { if (e.target === $("smartPlaylistSheet")) $("smartPlaylistSheet").classList.remove("open"); });
+on("smartPlaylistForm", "submit", saveSmartPlaylist);
+on("smartPlMoodPicker", "click", (e) => {
+  const c = e.target.closest("[data-pick-mood]"); if (!c) return;
+  toggleMoodInList(state.smartModalMoods, c.dataset.pickMood);
+  renderMoodPickerChips("smartPlMoodPicker", state.smartModalMoods);
+  updateSmartPlaylistPreview();
+});
+["smartPlMoodMode", "smartPlArtistInput", "smartPlMinPlaysInput", "smartPlSortInput", "smartPlLimitInput", "smartPlFavOnly", "smartPlHasLyrics"].forEach((id) => {
+  on(id, "input", updateSmartPlaylistPreview); on(id, "change", updateSmartPlaylistPreview);
+});
+
+on("closeSongMoodsBtn", "click", () => $("songMoodsSheet").classList.remove("open"));
+on("songMoodsSheet", "click", (e) => { if (e.target === $("songMoodsSheet")) $("songMoodsSheet").classList.remove("open"); });
+on("saveQuickMoodsBtn", "click", saveQuickMoods);
+on("quickMoodPicker", "click", (e) => {
+  const c = e.target.closest("[data-pick-mood]"); if (!c) return;
+  toggleMoodInList(state.quickSelectedMoods, c.dataset.pickMood);
+  renderMoodPickerChips("quickMoodPicker", state.quickSelectedMoods);
+});
+const addQuickCustomMood = () => {
+  const v = $("quickMoodCustomInput").value.trim(); if (!v) return;
+  toggleMoodInList(state.quickSelectedMoods, v); $("quickMoodCustomInput").value = "";
+  renderMoodPickerChips("quickMoodPicker", state.quickSelectedMoods);
+};
+on("quickMoodAddBtn", "click", addQuickCustomMood); onEnter("quickMoodCustomInput", addQuickCustomMood);
+
+on("songMoodPicker", "click", (e) => {
+  const c = e.target.closest("[data-pick-mood]"); if (!c) return;
+  toggleMoodInList(state.modalSelectedMoods, c.dataset.pickMood);
+  renderMoodPickerChips("songMoodPicker", state.modalSelectedMoods);
+});
+const addModalCustomMood = () => {
+  const v = $("customMoodInput").value.trim(); if (!v) return;
+  toggleMoodInList(state.modalSelectedMoods, v); $("customMoodInput").value = "";
+  renderMoodPickerChips("songMoodPicker", state.modalSelectedMoods);
+};
+on("addCustomMoodBtn", "click", addModalCustomMood); onEnter("customMoodInput", addModalCustomMood);
+
+on("importModeTabs", "click", (e) => { const b = e.target.closest("[data-import-tab]"); if (b) setImportTab(b.dataset.importTab); });
+on("ytSearchBtn", "click", searchYoutubeTracks); onEnter("ytSearchInput", searchYoutubeTracks);
+on("ytSearchResults", "click", (e) => {
+  const p = e.target.closest("[data-yt-pick]");
+  if (p) { importFromUrl(p.dataset.ytPick, false); return; }
+  const q = e.target.closest("[data-yt-quick]");
+  if (q) { importFromUrl(q.dataset.ytQuick, true); }
+});
+
+on("openSyncBtn", "click", openSyncSheet);
+on("closeSyncBtn", "click", () => $("syncSheet").classList.remove("open"));
+on("syncSheet", "click", (e) => { if (e.target === $("syncSheet")) $("syncSheet").classList.remove("open"); });
+on("syncPasteCodeBtn", "click", pasteSyncFromClipboard);
+on("syncPreviewBtn", "click", previewPcSync);
+on("syncStartBtn", "click", startPcSync);
+on("syncCancelBtn", "click", async () => { try { await fetch("/api/sync/cancel", { method: "POST" }); showToast("Ruším synchronizaci..."); pollSyncStatus(false); } catch {} });
+
+on("abortPlImportBtn", "click", cancelPlaylistDownload);
+on("bgTaskCorner", "click", () => {
+  const fab = $("bgTaskCorner");
+  const isFinished = fab.classList.contains("done") || fab.classList.contains("error");
+  if (lastCornerKind === "sync") {
+    openSyncSheet();
+    pollSyncStatus(false);
+    if (isFinished) { fetch("/api/sync/dismiss", { method: "POST" }).catch(() => {}); fab.style.display = "none"; }
+  } else {
+    openPlaylistImportSheet();
+    pollPlaylistImportStatus(false);
+    if (isFinished) { fetch("/api/playlist-import-dismiss", { method: "POST" }).catch(() => {}); fab.style.display = "none"; }
+  }
 });
 
 // Custom In-App Select Triggers
@@ -4481,7 +5199,11 @@ on("playlistImportSheet", "click", (e) => { if (e.target === $("playlistImportSh
 on("playlistImportForm", "submit", startPlaylistDownload);
 
 on("backToPlaylistsBtn", "click", closePlaylistDetail);
-on("plRenameBtn", "click", () => openPlaylistModal(state.activePlaylistId));
+on("plRenameBtn", "click", () => {
+  const pl = state.playlists.find((p) => p.id === state.activePlaylistId);
+  if (pl && pl.smart) openSmartPlaylistSheet(pl.id);
+  else openPlaylistModal(state.activePlaylistId);
+});
 on("plDeleteBtn", "click", deleteActivePlaylist);
 on("playPlaylistBtn", "click", () => {
   const songs = getPlaylistSongs(state.activePlaylistId).filter((s) => s.audioFile);
@@ -4826,6 +5548,8 @@ on("actionSheet", "click", (e) => {
   closeActionSheet();
   if (act === "play") { togglePlaySong(id); openNowPlaying("player"); }
   if (act === "upnext") enqueueUpNext(id);
+  if (act === "fav") toggleSongFavorite(id);
+  if (act === "moods") openQuickMoodsSheet(id);
   if (act === "add-to-pl") openAddToPlaylistModal(id);
   if (act === "remove-from-pl" && state.activePlaylistId) { toggleSongInPlaylist(state.activePlaylistId, id, false); showToast("Odebráno z playlistu"); }
   if (act === "find-lyrics") findLyricsForSong(id);

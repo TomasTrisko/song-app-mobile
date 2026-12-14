@@ -47,7 +47,7 @@ class LocalAppServer(private val appContext: Context) {
     @Volatile private var updateTotalMb = 0.0
     @Volatile private var updateError = ""
 
-    @Volatile private var plImportState = "idle" // idle | running | done | error
+    @Volatile private var plImportState = "idle" // idle | running | done | error | cancelled
     @Volatile private var plImportName = ""
     @Volatile private var plImportCurrent = 0
     @Volatile private var plImportTotal = 0
@@ -56,6 +56,19 @@ class LocalAppServer(private val appContext: Context) {
     @Volatile private var plImportSkipped = 0
     @Volatile private var plImportFailed = 0
     @Volatile private var plImportError = ""
+    @Volatile private var plImportCancelRequested = false
+
+    @Volatile private var syncState = "idle" // idle | running | done | error | cancelled
+    @Volatile private var syncPhase = ""
+    @Volatile private var syncCurrent = 0
+    @Volatile private var syncTotal = 0
+    @Volatile private var syncCurrentItem = ""
+    @Volatile private var syncDownloaded = 0
+    @Volatile private var syncUploaded = 0
+    @Volatile private var syncMergedPlaylists = 0
+    @Volatile private var syncError = ""
+    @Volatile private var syncSummary = ""
+    @Volatile private var syncCancelRequested = false
 
     var port: Int = 0
         private set
@@ -78,6 +91,14 @@ class LocalAppServer(private val appContext: Context) {
         running = true
         val pool = Executors.newCachedThreadPool()
         executor = pool
+        DownloadForegroundService.onCancelRequested = { kind ->
+            if (kind == "sync") {
+                syncCancelRequested = true
+            } else {
+                plImportCancelRequested = true
+                try { YoutubeDL.getInstance().destroyProcessById("pl_import") } catch (_: Exception) {}
+            }
+        }
         // yt-dlp initializes lazily only when importing a URL/playlist (saves startup CPU, RAM & battery)
         pool.execute {
             while (running) {
@@ -409,6 +430,8 @@ class LocalAppServer(private val appContext: Context) {
                 .put("artist", body.optString("artist", "").trim())
                 .put("album", body.optString("album", "").trim())
                 .put("lyrics", body.optString("lyrics", ""))
+                .put("moods", cleanStringJsonArray(body.optJSONArray("moods")))
+                .put("favorite", body.optBoolean("favorite", false))
                 .put("audioFile", audioUrl)
                 .put("coverFile", coverUrl)
                 .put("createdAt", System.currentTimeMillis())
@@ -437,6 +460,8 @@ class LocalAppServer(private val appContext: Context) {
                             if (body.has("artist")) s.put("artist", body.optString("artist").trim())
                             if (body.has("album")) s.put("album", body.optString("album").trim())
                             if (body.has("lyrics")) s.put("lyrics", body.optString("lyrics"))
+                            if (body.has("moods")) s.put("moods", cleanStringJsonArray(body.optJSONArray("moods")))
+                            if (body.has("favorite")) s.put("favorite", body.optBoolean("favorite", false))
                             target = s
                             break
                         }
@@ -539,10 +564,13 @@ class LocalAppServer(private val appContext: Context) {
             val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
             val name = body.optString("name", "").trim()
             if (name.isEmpty()) { sendError(out, 400, "Chybí název playlistu"); return }
+            val isSmart = body.optBoolean("smart", false)
             val pl = JSONObject()
                 .put("id", "pl_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}")
                 .put("name", name)
                 .put("songIds", body.optJSONArray("songIds") ?: JSONArray())
+                .put("smart", isSmart)
+                .put("rules", if (isSmart) (body.optJSONObject("rules") ?: JSONObject()) else JSONObject.NULL)
                 .put("createdAt", System.currentTimeMillis())
             synchronized(jsonLock) {
                 val arr = readJsonArray(playlistsJsonFile)
@@ -567,6 +595,8 @@ class LocalAppServer(private val appContext: Context) {
                         if (pl.optString("id") == plId) {
                             if (body.has("name")) pl.put("name", body.optString("name").trim())
                             if (body.has("songIds")) pl.put("songIds", body.optJSONArray("songIds") ?: JSONArray())
+                            if (body.has("smart")) pl.put("smart", body.optBoolean("smart", false))
+                            if (body.has("rules")) pl.put("rules", body.optJSONObject("rules") ?: JSONObject.NULL)
                             target = pl
                             break
                         }
@@ -669,12 +699,27 @@ class LocalAppServer(private val appContext: Context) {
             sendJson(out, 200, """{"cleaned":true}"""); return
         }
 
+        // POST /api/yt-search (Search YouTube directly inside Pulse via native yt-dlp!)
+        if (m == "POST" && p == "/api/yt-search") {
+            val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
+            val query = body.optString("query", "").trim()
+            val limit = body.optInt("limit", 8).coerceIn(1, 12)
+            if (query.isEmpty()) {
+                sendError(out, 400, "Zadej hledaný název skladby nebo interpreta.")
+                return
+            }
+            val result = searchYoutubeNative(query, limit)
+            if (result.has("error")) sendJson(out, 500, result.toString())
+            else sendJson(out, 200, result.toString())
+            return
+        }
+
         // POST /api/import-url (Native YouTube / YT Music download on Android via yt-dlp!)
         if (m == "POST" && p == "/api/import-url") {
             val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
             val url = body.optString("url", "").trim()
-            if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
-                sendError(out, 400, "Zadej platný odkaz (http:// nebo https://)")
+            if (!Regex("^(https?://|spotify:)", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
+                sendError(out, 400, "Zadej platný odkaz (YouTube nebo Spotify)")
                 return
             }
             val result = importFromYoutubeUrl(url)
@@ -683,13 +728,13 @@ class LocalAppServer(private val appContext: Context) {
             return
         }
 
-        // POST /api/import-playlist & GET /api/playlist-import-status (Download whole YouTube / YT Music playlists!)
+        // POST /api/import-playlist & status/cancel/dismiss (Runs in Foreground Service so it survives sleep!)
         if (m == "POST" && p == "/api/import-playlist") {
             val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
             val url = body.optString("url", "").trim()
             val customName = body.optString("playlistName", "").trim()
-            if (!Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
-                sendError(out, 400, "Zadej platný odkaz na playlist (http:// nebo https://)")
+            if (!Regex("^(https?://|spotify:)", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
+                sendError(out, 400, "Zadej platný odkaz na playlist (YouTube nebo Spotify)")
                 return
             }
             if (plImportState == "running") {
@@ -702,6 +747,67 @@ class LocalAppServer(private val appContext: Context) {
         }
         if (m == "GET" && p == "/api/playlist-import-status") {
             sendJson(out, 200, buildPlaylistImportStatusJson().toString())
+            return
+        }
+        if (m == "POST" && p == "/api/playlist-import-cancel") {
+            plImportCancelRequested = true
+            if (plImportState == "running") plImportCurrentTitle = "Ruším stahování..."
+            try { YoutubeDL.getInstance().destroyProcessById("pl_import") } catch (_: Exception) {}
+            sendJson(out, 200, buildPlaylistImportStatusJson().toString())
+            return
+        }
+        if (m == "POST" && p == "/api/playlist-import-dismiss") {
+            if (plImportState != "running") {
+                plImportState = "idle"
+                plImportError = ""
+                plImportCurrentTitle = ""
+            }
+            sendJson(out, 200, buildPlaylistImportStatusJson().toString())
+            return
+        }
+
+        // PC <-> Mobile Bidirectional Merge Sync (Wi-Fi LAN & Mobile Data Tunnel)
+        if (m == "POST" && p == "/api/sync/preview") {
+            val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
+            val pcUrl = body.optString("url", "").trim().trimEnd('/')
+            val pin = body.optString("pin", "").trim()
+            val res = previewPcSync(pcUrl, pin)
+            if (res.has("error")) sendJson(out, 400, res.toString())
+            else sendJson(out, 200, res.toString())
+            return
+        }
+        if (m == "POST" && p == "/api/sync/start") {
+            val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
+            val pcUrl = body.optString("url", "").trim().trimEnd('/')
+            val pin = body.optString("pin", "").trim()
+            val mode = body.optString("mode", "merge").trim()
+            if (pcUrl.isEmpty() || pin.isEmpty()) {
+                sendError(out, 400, "Zadej adresu PC i 6místný PIN.")
+                return
+            }
+            if (syncState != "running") {
+                startPcSync(pcUrl, pin, mode)
+            }
+            sendJson(out, 200, buildSyncStatusJson().toString())
+            return
+        }
+        if (m == "GET" && p == "/api/sync/status") {
+            sendJson(out, 200, buildSyncStatusJson().toString())
+            return
+        }
+        if (m == "POST" && p == "/api/sync/cancel") {
+            syncCancelRequested = true
+            if (syncState == "running") syncCurrentItem = "Ruším synchronizaci..."
+            sendJson(out, 200, buildSyncStatusJson().toString())
+            return
+        }
+        if (m == "POST" && p == "/api/sync/dismiss") {
+            if (syncState != "running") {
+                syncState = "idle"
+                syncError = ""
+                syncSummary = ""
+            }
+            sendJson(out, 200, buildSyncStatusJson().toString())
             return
         }
 
@@ -1232,6 +1338,12 @@ class LocalAppServer(private val appContext: Context) {
         plImportSkipped = 0
         plImportFailed = 0
         plImportError = ""
+        plImportCancelRequested = false
+
+        DownloadForegroundService.update(
+            appContext, "playlist", "Pulse – Stahování playlistu",
+            plImportCurrentTitle, 0, 0, true
+        )
 
         val pool = executor ?: return
         pool.execute {
@@ -1266,8 +1378,13 @@ class LocalAppServer(private val appContext: Context) {
                     }
 
                     for ((idx, tr) in spCol.tracks.withIndex()) {
+                        if (plImportCancelRequested) break
                         plImportCurrent = idx + 1
                         plImportCurrentTitle = if (tr.artist.isNotBlank()) "${tr.artist} – ${tr.title}" else tr.title
+                        DownloadForegroundService.update(
+                            appContext, "playlist", "Stahuji: $finalPlName ($plImportCurrent/$plImportTotal)",
+                            plImportCurrentTitle, plImportCurrent, plImportTotal, false
+                        )
 
                         var existingId: String? = null
                         synchronized(jsonLock) {
@@ -1330,8 +1447,8 @@ class LocalAppServer(private val appContext: Context) {
                         addSongIdToPlaylist(plId, songId)
                         plImportDownloaded++
                     }
-                    plImportCurrentTitle = "Hotovo"
-                    plImportState = "done"
+                    plImportCurrentTitle = if (plImportCancelRequested) "Zrušeno" else "Hotovo"
+                    plImportState = if (plImportCancelRequested) "cancelled" else "done"
                     return@execute
                 }
 
@@ -1341,7 +1458,7 @@ class LocalAppServer(private val appContext: Context) {
                     addOption("--no-warnings")
                     addOption("--socket-timeout", "20")
                 }
-                val listOut = YoutubeDL.getInstance().execute(listReq).out ?: ""
+                val listOut = YoutubeDL.getInstance().execute(listReq, "pl_import").out ?: ""
                 val jsonLine = listOut.split(Regex("\\r?\\n")).map { it.trim() }
                     .firstOrNull { it.startsWith("{") && it.endsWith("}") }
                     ?: throw IOException("Nepodařilo se načíst seznam skladeb z playlistu.")
@@ -1372,6 +1489,7 @@ class LocalAppServer(private val appContext: Context) {
                 }
 
                 for (i in 0 until entries.length()) {
+                    if (plImportCancelRequested) break
                     plImportCurrent = i + 1
                     val entry = entries.optJSONObject(i) ?: continue
                     val entryTitle = entry.optString("title", "Skladba ${i + 1}").trim()
@@ -1388,6 +1506,10 @@ class LocalAppServer(private val appContext: Context) {
                         continue
                     }
                     plImportCurrentTitle = entryTitle
+                    DownloadForegroundService.update(
+                        appContext, "playlist", "Stahuji: $finalPlName ($plImportCurrent/$plImportTotal)",
+                        entryTitle, plImportCurrent, plImportTotal, false
+                    )
 
                     // Check if song with same title already exists -> just add to playlist instead of re-downloading
                     var existingId: String? = null
@@ -1451,11 +1573,20 @@ class LocalAppServer(private val appContext: Context) {
                     addSongIdToPlaylist(plId, songId)
                     plImportDownloaded++
                 }
-                plImportCurrentTitle = "Hotovo"
-                plImportState = "done"
+                plImportCurrentTitle = if (plImportCancelRequested) "Zrušeno" else "Hotovo"
+                plImportState = if (plImportCancelRequested) "cancelled" else "done"
             } catch (e: Exception) {
-                plImportError = e.message ?: "Stahování playlistu selhalo."
-                plImportState = "error"
+                if (plImportCancelRequested) {
+                    plImportCurrentTitle = "Zrušeno"
+                    plImportState = "cancelled"
+                } else {
+                    plImportError = e.message ?: "Stahování playlistu selhalo."
+                    plImportState = "error"
+                }
+            } finally {
+                if (syncState != "running") {
+                    DownloadForegroundService.stop(appContext)
+                }
             }
         }
     }
@@ -2038,11 +2169,670 @@ class LocalAppServer(private val appContext: Context) {
         }
     }
 
+    private fun cleanStringJsonArray(arr: JSONArray?): JSONArray {
+        val out = JSONArray()
+        if (arr == null) return out
+        val seen = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val v = arr.optString(i, "").trim()
+            if (v.isNotEmpty() && seen.add(v.lowercase())) out.put(v)
+        }
+        return out
+    }
+
+    // ===================== NATIVE YOUTUBE SEARCH =====================
+    private fun searchYoutubeNative(query: String, limit: Int): JSONObject {
+        return try {
+            ensureYoutubeDlInit()
+            val clean = query.replace(Regex("[\"`$\\\\]"), " ").trim()
+            val req = YoutubeDLRequest("ytsearch$limit:$clean").apply {
+                addOption("--flat-playlist")
+                addOption("--dump-json")
+                addOption("--no-warnings")
+                addOption("--socket-timeout", "15")
+            }
+            val rawOut = YoutubeDL.getInstance().execute(req).out ?: ""
+            val results = JSONArray()
+            for (line in rawOut.split(Regex("\\r?\\n"))) {
+                val tr = line.trim()
+                if (!tr.startsWith("{") || !tr.endsWith("}")) continue
+                try {
+                    val item = JSONObject(tr)
+                    val vid = item.optString("id", "").trim()
+                    if (vid.isEmpty()) continue
+                    val title = item.optString("title", "Bez názvu").trim()
+                    val uploader = item.optString("uploader", "").ifBlank { item.optString("channel", "") }
+                        .replace(Regex("\\s*-\\s*Topic$"), "").trim()
+                    val duration = item.optDouble("duration", 0.0).toInt().coerceAtLeast(0)
+                    var thumb = "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                    val thumbs = item.optJSONArray("thumbnails")
+                    if (thumbs != null && thumbs.length() > 0) {
+                        val lastT = thumbs.optJSONObject(thumbs.length() - 1)?.optString("url", "")
+                        if (!lastT.isNullOrBlank()) thumb = lastT
+                    }
+                    val vUrl = item.optString("url", "").let { u ->
+                        if (u.startsWith("http")) u else "https://www.youtube.com/watch?v=$vid"
+                    }
+                    results.put(
+                        JSONObject()
+                            .put("id", vid)
+                            .put("title", title)
+                            .put("uploader", uploader)
+                            .put("duration", duration)
+                            .put("url", vUrl)
+                            .put("thumbnail", thumb)
+                    )
+                } catch (_: Exception) {}
+            }
+            JSONObject().put("results", results)
+        } catch (e: Exception) {
+            JSONObject().put("error", "Vyhledávání na YouTube selhalo: ${e.message ?: "neznámá chyba"}")
+        }
+    }
+
+    // ===================== PC <-> MOBILE BIDIRECTIONAL MERGE SYNC =====================
+    private fun buildSyncStatusJson(): JSONObject = JSONObject()
+        .put("state", syncState)
+        .put("phase", syncPhase)
+        .put("current", syncCurrent)
+        .put("total", syncTotal)
+        .put("currentItem", syncCurrentItem)
+        .put("downloaded", syncDownloaded)
+        .put("uploaded", syncUploaded)
+        .put("mergedPlaylists", syncMergedPlaylists)
+        .put("error", syncError)
+        .put("summary", syncSummary)
+
+    private fun normSyncKey(title: String, artist: String): String {
+        val nt = title.lowercase().replace(Regex("[^a-z0-9]+"), "")
+        val na = artist.lowercase().replace(Regex("[^a-z0-9]+"), "")
+        return if (nt.length >= 3) "$nt::$na" else ""
+    }
+
+    private fun syncHttpRequest(
+        urlStr: String,
+        method: String,
+        pin: String,
+        jsonBody: String? = null,
+        timeoutMs: Int = 20000
+    ): Pair<Int, String> {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 10000
+            readTimeout = timeoutMs
+            setRequestProperty("X-Sync-Pin", pin)
+            setRequestProperty("User-Agent", "PulseMobile/3.0")
+            if (jsonBody != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+        try {
+            if (jsonBody != null) {
+                conn.outputStream.use { it.write(jsonBody.toByteArray(StandardCharsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+            return code to text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun syncDownloadFile(urlStr: String, pin: String, destFile: File): Boolean {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 12000
+            readTimeout = 45000
+            setRequestProperty("X-Sync-Pin", pin)
+            setRequestProperty("User-Agent", "PulseMobile/3.0")
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return false
+            destFile.parentFile?.mkdirs()
+            val tmp = File(destFile.parentFile, destFile.name + ".dl.tmp")
+            conn.inputStream.use { inp ->
+                FileOutputStream(tmp).use { out ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val r = inp.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                    }
+                }
+            }
+            if (tmp.length() > 0) {
+                if (destFile.exists()) destFile.delete()
+                if (!tmp.renameTo(destFile)) {
+                    tmp.copyTo(destFile, overwrite = true)
+                    tmp.delete()
+                }
+                true
+            } else {
+                tmp.delete()
+                false
+            }
+        } catch (_: Exception) {
+            false
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun syncUploadFile(urlStr: String, pin: String, srcFile: File): Boolean {
+        if (!srcFile.exists() || !srcFile.isFile) return false
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12000
+            readTimeout = 60000
+            setRequestProperty("X-Sync-Pin", pin)
+            setRequestProperty("Content-Type", "application/octet-stream")
+            setRequestProperty("X-Filename", URLEncoder.encode(srcFile.name, "UTF-8"))
+            setFixedLengthStreamingMode(srcFile.length())
+        }
+        return try {
+            conn.outputStream.use { out ->
+                FileInputStream(srcFile).use { inp ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val r = inp.read(buf)
+                        if (r <= 0) break
+                        out.write(buf, 0, r)
+                    }
+                }
+            }
+            conn.responseCode in 200..299
+        } catch (_: Exception) {
+            false
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun previewPcSync(pcUrl: String, pin: String): JSONObject {
+        if (pcUrl.isEmpty() || !Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(pcUrl)) {
+            return JSONObject().put("error", "Zadej platnou adresu PC (http://... nebo https://...).")
+        }
+        if (pin.length < 4) return JSONObject().put("error", "Zadej 6místný PIN z aplikace Pulse na PC.")
+        return try {
+            val (pCode, pRaw) = syncHttpRequest("$pcUrl/api/sync/ping", "GET", pin, null, 10000)
+            if (pCode !in 200..299) {
+                val msg = try { JSONObject(pRaw).optString("error") } catch (_: Exception) { "" }
+                return JSONObject().put("error", msg.ifBlank { "PC neodpovídá (HTTP $pCode). Zkontroluj, že je zapnutý Sync na PC." })
+            }
+            val pingObj = JSONObject(pRaw)
+            if (!pingObj.optBoolean("pinValid", false)) {
+                return JSONObject().put("error", "Neplatný PIN synchronizace.")
+            }
+
+            val (mCode, mRaw) = syncHttpRequest("$pcUrl/api/sync/manifest", "GET", pin, null, 25000)
+            if (mCode !in 200..299) {
+                return JSONObject().put("error", "Nepodařilo se načíst knihovnu z PC (HTTP $mCode).")
+            }
+            val pcManifest = JSONObject(mRaw)
+            val pcSongs = pcManifest.optJSONArray("songs") ?: JSONArray()
+            val mobSongs = synchronized(jsonLock) { readJsonArray(songsJsonFile) }
+
+            val mobById = HashMap<String, JSONObject>()
+            val mobByKey = HashMap<String, JSONObject>()
+            for (i in 0 until mobSongs.length()) {
+                val s = mobSongs.getJSONObject(i)
+                mobById[s.optString("id")] = s
+                val k = normSyncKey(s.optString("title"), s.optString("artist"))
+                if (k.isNotEmpty() && !mobByKey.containsKey(k)) mobByKey[k] = s
+            }
+
+            val matchedMobIds = HashSet<String>()
+            var toDownload = 0
+            var matched = 0
+            for (i in 0 until pcSongs.length()) {
+                val ps = pcSongs.getJSONObject(i)
+                val pid = ps.optString("id")
+                val k = normSyncKey(ps.optString("title"), ps.optString("artist"))
+                val found = mobById[pid] ?: if (k.isNotEmpty()) mobByKey[k] else null
+                if (found != null) {
+                    matched++
+                    matchedMobIds.add(found.optString("id"))
+                } else {
+                    toDownload++
+                }
+            }
+            var toUpload = 0
+            for (i in 0 until mobSongs.length()) {
+                val ms = mobSongs.getJSONObject(i)
+                if (!matchedMobIds.contains(ms.optString("id"))) toUpload++
+            }
+
+            JSONObject()
+                .put("ok", true)
+                .put("pcApp", pingObj.optString("app", "Pulse Desktop"))
+                .put("pcSongCount", pcSongs.length())
+                .put("mobileSongCount", mobSongs.length())
+                .put("matched", matched)
+                .put("toDownload", toDownload)
+                .put("toUpload", toUpload)
+        } catch (e: Exception) {
+            JSONObject().put("error", "Nelze se připojit k PC: ${e.message ?: "zkontroluj Wi-Fi nebo tunel"}")
+        }
+    }
+
+    private fun startPcSync(pcUrl: String, pin: String, mode: String) {
+        syncState = "running"
+        syncPhase = "Připojuji se k PC..."
+        syncCurrent = 0
+        syncTotal = 0
+        syncCurrentItem = "Načítám seznam skladeb..."
+        syncDownloaded = 0
+        syncUploaded = 0
+        syncMergedPlaylists = 0
+        syncError = ""
+        syncSummary = ""
+        syncCancelRequested = false
+
+        DownloadForegroundService.update(
+            appContext, "sync", "Pulse – Synchronizace s PC",
+            "Načítám knihovnu z PC...", 0, 0, true
+        )
+
+        val pool = executor ?: return
+        pool.execute {
+            try {
+                val (mCode, mRaw) = syncHttpRequest("$pcUrl/api/sync/manifest", "GET", pin, null, 30000)
+                if (mCode !in 200..299) {
+                    val err = try { JSONObject(mRaw).optString("error") } catch (_: Exception) { "" }
+                    throw IOException(err.ifBlank { "Nelze načíst data z PC (HTTP $mCode)." })
+                }
+                val pcManifest = JSONObject(mRaw)
+                val pcSongs = pcManifest.optJSONArray("songs") ?: JSONArray()
+                val pcPlaylists = pcManifest.optJSONArray("playlists") ?: JSONArray()
+                val pcStats = pcManifest.optJSONObject("stats") ?: JSONObject()
+
+                val mobSongs = synchronized(jsonLock) { readJsonArray(songsJsonFile) }
+                val mobPlaylists = synchronized(jsonLock) { readJsonArray(playlistsJsonFile) }
+                val mobStats = synchronized(jsonLock) {
+                    if (statsJsonFile.exists()) {
+                        try { JSONObject(statsJsonFile.readText(StandardCharsets.UTF_8).ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+                    } else JSONObject()
+                }
+
+                val mobById = HashMap<String, JSONObject>()
+                val mobByKey = HashMap<String, JSONObject>()
+                for (i in 0 until mobSongs.length()) {
+                    val s = mobSongs.getJSONObject(i)
+                    mobById[s.optString("id")] = s
+                    val k = normSyncKey(s.optString("title"), s.optString("artist"))
+                    if (k.isNotEmpty() && !mobByKey.containsKey(k)) mobByKey[k] = s
+                }
+
+                // Map PC <-> Mobile songs
+                val pcToMobId = HashMap<String, String>()
+                val mobToPcId = HashMap<String, String>()
+                val pcOnly = ArrayList<JSONObject>()
+                val matchedPairs = ArrayList<Pair<JSONObject, JSONObject>>()
+
+                for (i in 0 until pcSongs.length()) {
+                    val ps = pcSongs.getJSONObject(i)
+                    val pid = ps.optString("id")
+                    val k = normSyncKey(ps.optString("title"), ps.optString("artist"))
+                    val found = mobById[pid] ?: if (k.isNotEmpty()) mobByKey[k] else null
+                    if (found != null) {
+                        val mid = found.optString("id")
+                        pcToMobId[pid] = mid
+                        mobToPcId[mid] = pid
+                        matchedPairs.add(ps to found)
+                    } else {
+                        pcOnly.add(ps)
+                    }
+                }
+                val mobOnly = ArrayList<JSONObject>()
+                for (i in 0 until mobSongs.length()) {
+                    val ms = mobSongs.getJSONObject(i)
+                    if (!mobToPcId.containsKey(ms.optString("id"))) mobOnly.add(ms)
+                }
+
+                val doDownload = mode == "merge" || mode == "pc_to_mobile"
+                val doUpload = mode == "merge" || mode == "mobile_to_pc"
+                val totalSteps = (if (doDownload) pcOnly.size else 0) + (if (doUpload) mobOnly.size else 0) + 1
+                syncTotal = maxOf(1, totalSteps)
+                var step = 0
+
+                // 1. Download missing songs from PC -> Mobile
+                if (doDownload) {
+                    syncPhase = "Stahuji z PC do mobilu"
+                    for (ps in pcOnly) {
+                        if (syncCancelRequested) break
+                        step++
+                        syncCurrent = step
+                        val title = ps.optString("title", "Bez názvu")
+                        syncCurrentItem = "↓ $title"
+                        DownloadForegroundService.update(
+                            appContext, "sync", "Sync PC → Mobil ($step/$syncTotal)",
+                            title, step, syncTotal, false
+                        )
+                        val sid = ps.optString("id")
+                        val songDir = File(dataDir, sid).apply { mkdirs() }
+                        var audioUrl: Any = JSONObject.NULL
+                        var coverUrl: Any = JSONObject.NULL
+
+                        val pcAudio = ps.optString("audioFile", "").trim()
+                        if (pcAudio.isNotEmpty() && pcAudio != "null") {
+                            val fname = pcAudio.substringAfterLast('/')
+                            if (fname.isNotEmpty() && syncDownloadFile("$pcUrl/api/sync/file/$sid/$fname", pin, File(songDir, fname))) {
+                                audioUrl = "/data/$sid/$fname"
+                            }
+                        }
+                        val pcCover = ps.optString("coverFile", "").trim()
+                        if (pcCover.isNotEmpty() && pcCover != "null") {
+                            val fname = pcCover.substringAfterLast('/')
+                            if (fname.isNotEmpty() && syncDownloadFile("$pcUrl/api/sync/file/$sid/$fname", pin, File(songDir, fname))) {
+                                coverUrl = "/data/$sid/$fname"
+                            }
+                        }
+
+                        val newSong = JSONObject()
+                            .put("id", sid)
+                            .put("title", title)
+                            .put("artist", ps.optString("artist", ""))
+                            .put("album", ps.optString("album", ""))
+                            .put("lyrics", ps.optString("lyrics", ""))
+                            .put("moods", cleanStringJsonArray(ps.optJSONArray("moods")))
+                            .put("favorite", ps.optBoolean("favorite", false))
+                            .put("audioFile", audioUrl)
+                            .put("coverFile", coverUrl)
+                            .put("createdAt", System.currentTimeMillis())
+
+                        mobSongs.put(newSong)
+                        pcToMobId[sid] = sid
+                        mobToPcId[sid] = sid
+                        syncDownloaded++
+                    }
+                }
+
+                // 2. Upload missing songs from Mobile -> PC
+                if (doUpload && !syncCancelRequested) {
+                    syncPhase = "Nahrávám z mobilu na PC"
+                    for (ms in mobOnly) {
+                        if (syncCancelRequested) break
+                        step++
+                        syncCurrent = step
+                        val title = ms.optString("title", "Bez názvu")
+                        syncCurrentItem = "↑ $title"
+                        DownloadForegroundService.update(
+                            appContext, "sync", "Sync Mobil → PC ($step/$syncTotal)",
+                            title, step, syncTotal, false
+                        )
+                        val mid = ms.optString("id")
+                        val metaPayload = JSONObject()
+                            .put("id", mid)
+                            .put("title", title)
+                            .put("artist", ms.optString("artist", ""))
+                            .put("album", ms.optString("album", ""))
+                            .put("lyrics", ms.optString("lyrics", ""))
+                            .put("moods", cleanStringJsonArray(ms.optJSONArray("moods")))
+                            .put("favorite", ms.optBoolean("favorite", false))
+                        val (uCode, _) = syncHttpRequest("$pcUrl/api/sync/upload-song", "POST", pin, metaPayload.toString(), 20000)
+                        if (uCode in 200..299) {
+                            val mAudio = ms.optString("audioFile", "").trim()
+                            if (mAudio.isNotEmpty() && mAudio != "null") {
+                                val f = File(File(dataDir, mid), mAudio.substringAfterLast('/'))
+                                if (f.exists()) syncUploadFile("$pcUrl/api/sync/upload-file/$mid/audio", pin, f)
+                            }
+                            val mCover = ms.optString("coverFile", "").trim()
+                            if (mCover.isNotEmpty() && mCover != "null") {
+                                val f = File(File(dataDir, mid), mCover.substringAfterLast('/'))
+                                if (f.exists()) syncUploadFile("$pcUrl/api/sync/upload-file/$mid/cover", pin, f)
+                            }
+                            pcToMobId[mid] = mid
+                            mobToPcId[mid] = mid
+                            syncUploaded++
+                        }
+                    }
+                }
+
+                if (syncCancelRequested) {
+                    syncState = "cancelled"
+                    syncCurrentItem = "Zrušeno"
+                    return@execute
+                }
+
+                // 3. Merge metadata (moods, favorites, missing lyrics/album), playlists & stats
+                syncPhase = "Slučuji nálady, playlisty a statistiky"
+                syncCurrent = syncTotal
+                syncCurrentItem = "Dokončuji sloučení..."
+                DownloadForegroundService.update(
+                    appContext, "sync", "Pulse – Slučuji metadata",
+                    "Playlisty, nálady a statistiky...", syncTotal, syncTotal, false
+                )
+
+                val pcSongUpdates = JSONArray()
+                for ((ps, ms) in matchedPairs) {
+                    val mergedMoods = JSONArray()
+                    val seenM = HashSet<String>()
+                    for (arr in listOf(ps.optJSONArray("moods"), ms.optJSONArray("moods"))) {
+                        if (arr != null) {
+                            for (j in 0 until arr.length()) {
+                                val mv = arr.optString(j, "").trim()
+                                if (mv.isNotEmpty() && seenM.add(mv.lowercase())) mergedMoods.put(mv)
+                            }
+                        }
+                    }
+                    val mergedFav = ps.optBoolean("favorite", false) || ms.optBoolean("favorite", false)
+                    val pcLrc = ps.optString("lyrics", "").trim()
+                    val mobLrc = ms.optString("lyrics", "").trim()
+                    val bestLrc = when {
+                        pcLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) && !mobLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) -> pcLrc
+                        mobLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) && !pcLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) -> mobLrc
+                        mobLrc.length > pcLrc.length -> mobLrc
+                        else -> pcLrc
+                    }
+                    val bestAlbum = ms.optString("album", "").ifBlank { ps.optString("album", "") }
+
+                    ms.put("moods", mergedMoods)
+                    ms.put("favorite", mergedFav)
+                    if (bestLrc.isNotEmpty()) ms.put("lyrics", bestLrc)
+                    if (bestAlbum.isNotEmpty()) ms.put("album", bestAlbum)
+
+                    pcSongUpdates.put(
+                        JSONObject()
+                            .put("id", ps.optString("id"))
+                            .put("moods", mergedMoods)
+                            .put("favorite", mergedFav)
+                            .put("lyrics", bestLrc)
+                            .put("album", bestAlbum)
+                    )
+                }
+
+                // Merge playlists (union by id or normalized name)
+                val mergedMobPlaylists = JSONArray()
+                val mergedPcPlaylists = JSONArray()
+                val usedPcPl = HashSet<Int>()
+
+                fun buildMergedPlaylist(mobPl: JSONObject?, pcPl: JSONObject?, forPc: Boolean): JSONObject {
+                    val base = mobPl ?: pcPl!!
+                    val id = base.optString("id")
+                    val name = base.optString("name", "Playlist")
+                    val isSmart = (mobPl?.optBoolean("smart", false) == true) || (pcPl?.optBoolean("smart", false) == true)
+                    val rules = mobPl?.optJSONObject("rules") ?: pcPl?.optJSONObject("rules")
+                    val idsOut = JSONArray()
+                    val seenIds = HashSet<String>()
+                    if (!isSmart) {
+                        mobPl?.optJSONArray("songIds")?.let { arr ->
+                            for (k in 0 until arr.length()) {
+                                val mid = arr.optString(k)
+                                val mapped = if (forPc) (mobToPcId[mid] ?: mid) else mid
+                                if (mapped.isNotEmpty() && seenIds.add(mapped)) idsOut.put(mapped)
+                            }
+                        }
+                        pcPl?.optJSONArray("songIds")?.let { arr ->
+                            for (k in 0 until arr.length()) {
+                                val pid = arr.optString(k)
+                                val mapped = if (forPc) pid else (pcToMobId[pid] ?: pid)
+                                if (mapped.isNotEmpty() && seenIds.add(mapped)) idsOut.put(mapped)
+                            }
+                        }
+                    }
+                    return JSONObject()
+                        .put("id", id)
+                        .put("name", name)
+                        .put("songIds", idsOut)
+                        .put("smart", isSmart)
+                        .put("rules", rules ?: JSONObject.NULL)
+                        .put("createdAt", base.opt("createdAt") ?: System.currentTimeMillis())
+                }
+
+                for (i in 0 until mobPlaylists.length()) {
+                    val mp = mobPlaylists.getJSONObject(i)
+                    val mName = mp.optString("name", "").trim().lowercase()
+                    var matchIdx = -1
+                    for (j in 0 until pcPlaylists.length()) {
+                        if (usedPcPl.contains(j)) continue
+                        val pp = pcPlaylists.getJSONObject(j)
+                        if (pp.optString("id") == mp.optString("id") || pp.optString("name", "").trim().lowercase() == mName) {
+                            matchIdx = j; break
+                        }
+                    }
+                    val pp = if (matchIdx >= 0) { usedPcPl.add(matchIdx); pcPlaylists.getJSONObject(matchIdx) } else null
+                    mergedMobPlaylists.put(buildMergedPlaylist(mp, pp, false))
+                    mergedPcPlaylists.put(buildMergedPlaylist(mp, pp, true))
+                }
+                for (j in 0 until pcPlaylists.length()) {
+                    if (usedPcPl.contains(j)) continue
+                    val pp = pcPlaylists.getJSONObject(j)
+                    mergedMobPlaylists.put(buildMergedPlaylist(null, pp, false))
+                    mergedPcPlaylists.put(buildMergedPlaylist(null, pp, true))
+                }
+                syncMergedPlaylists = mergedMobPlaylists.length()
+
+                // Merge Stats idempotently (per-device buckets + max floor + daily/hourly meta)
+                val mergedMobStats = JSONObject()
+                val mergedPcStats = JSONObject()
+
+                fun mergeSongStatEntry(a: JSONObject?, b: JSONObject?): JSONObject {
+                    val out = JSONObject()
+                    val byDev = JSONObject()
+                    val aDev = a?.optJSONObject("byDevice")
+                    val bDev = b?.optJSONObject("byDevice")
+                    val devs = HashSet<String>()
+                    aDev?.keys()?.forEach { devs.add(it) }
+                    bDev?.keys()?.forEach { devs.add(it) }
+                    var sumPlays = 0
+                    var sumSec = 0
+                    for (d in devs) {
+                        val da = aDev?.optJSONObject(d)
+                        val db = bDev?.optJSONObject(d)
+                        val dp = maxOf(da?.optInt("playCount", 0) ?: 0, db?.optInt("playCount", 0) ?: 0)
+                        val ds = maxOf(da?.optInt("totalSeconds", 0) ?: 0, db?.optInt("totalSeconds", 0) ?: 0)
+                        byDev.put(d, JSONObject().put("playCount", dp).put("totalSeconds", ds))
+                        sumPlays += dp; sumSec += ds
+                    }
+                    val pcP = a?.optInt("playCount", 0) ?: 0
+                    val mbP = b?.optInt("playCount", 0) ?: 0
+                    val pcS = a?.optInt("totalSeconds", 0) ?: 0
+                    val mbS = b?.optInt("totalSeconds", 0) ?: 0
+                    val lastAt = maxOf(a?.optLong("lastPlayedAt", 0L) ?: 0L, b?.optLong("lastPlayedAt", 0L) ?: 0L)
+                    out.put("playCount", maxOf(sumPlays, maxOf(pcP, mbP)))
+                    out.put("totalSeconds", maxOf(sumSec, maxOf(pcS, mbS)))
+                    out.put("lastPlayedAt", lastAt)
+                    if (devs.isNotEmpty()) out.put("byDevice", byDev)
+                    return out
+                }
+
+                val handledMobStatIds = HashSet<String>()
+                val pcKeys = pcStats.keys()
+                while (pcKeys.hasNext()) {
+                    val k = pcKeys.next()
+                    if (k.startsWith("_")) continue
+                    val pObj = pcStats.optJSONObject(k) ?: continue
+                    val mid = pcToMobId[k] ?: k
+                    val mObj = mobStats.optJSONObject(mid)
+                    handledMobStatIds.add(mid)
+                    val merged = mergeSongStatEntry(pObj, mObj)
+                    mergedPcStats.put(k, merged)
+                    mergedMobStats.put(mid, merged)
+                }
+                val mobKeys = mobStats.keys()
+                while (mobKeys.hasNext()) {
+                    val k = mobKeys.next()
+                    if (k.startsWith("_") || handledMobStatIds.contains(k)) continue
+                    val mObj = mobStats.optJSONObject(k) ?: continue
+                    val pid = mobToPcId[k] ?: k
+                    val merged = mergeSongStatEntry(null, mObj)
+                    mergedMobStats.put(k, merged)
+                    mergedPcStats.put(pid, merged)
+                }
+
+                // Merge _meta (daily & hourly)
+                val mergedMeta = JSONObject()
+                val pcMeta = pcStats.optJSONObject("_meta")
+                val mobMeta = mobStats.optJSONObject("_meta")
+                val dailyOut = JSONObject()
+                val dayKeys = HashSet<String>()
+                pcMeta?.optJSONObject("daily")?.keys()?.forEach { dayKeys.add(it) }
+                mobMeta?.optJSONObject("daily")?.keys()?.forEach { dayKeys.add(it) }
+                for (dk in dayKeys) {
+                    val da = pcMeta?.optJSONObject("daily")?.optJSONObject(dk)
+                    val db = mobMeta?.optJSONObject("daily")?.optJSONObject(dk)
+                    dailyOut.put(
+                        dk, JSONObject()
+                            .put("seconds", maxOf(da?.optInt("seconds", 0) ?: 0, db?.optInt("seconds", 0) ?: 0))
+                            .put("plays", maxOf(da?.optInt("plays", 0) ?: 0, db?.optInt("plays", 0) ?: 0))
+                    )
+                }
+                val hourlyOut = JSONArray()
+                val ha = pcMeta?.optJSONArray("hourly")
+                val hb = mobMeta?.optJSONArray("hourly")
+                for (h in 0 until 24) {
+                    hourlyOut.put(maxOf(ha?.optInt(h, 0) ?: 0, hb?.optInt(h, 0) ?: 0))
+                }
+                mergedMeta.put("daily", dailyOut).put("hourly", hourlyOut)
+                mergedMobStats.put("_meta", mergedMeta)
+                mergedPcStats.put("_meta", mergedMeta)
+
+                // Save locally on Mobile
+                synchronized(jsonLock) {
+                    songsJsonFile.writeText(mobSongs.toString(), StandardCharsets.UTF_8)
+                    playlistsJsonFile.writeText(mergedMobPlaylists.toString(), StandardCharsets.UTF_8)
+                    statsJsonFile.writeText(mergedMobStats.toString(), StandardCharsets.UTF_8)
+                }
+
+                // Push merged meta back to PC
+                val summaryStr = "Staženo z PC: $syncDownloaded, nahráno na PC: $syncUploaded, playlistů: $syncMergedPlaylists"
+                val pushPayload = JSONObject()
+                    .put("songUpdates", pcSongUpdates)
+                    .put("playlists", mergedPcPlaylists)
+                    .put("stats", mergedPcStats)
+                    .put("summary", summaryStr)
+                syncHttpRequest("$pcUrl/api/sync/merge-meta", "POST", pin, pushPayload.toString(), 30000)
+
+                syncSummary = summaryStr
+                syncCurrentItem = "Hotovo"
+                syncState = "done"
+            } catch (e: Exception) {
+                if (syncCancelRequested) {
+                    syncState = "cancelled"
+                    syncCurrentItem = "Zrušeno"
+                } else {
+                    syncError = e.message ?: "Synchronizace selhala."
+                    syncState = "error"
+                }
+            } finally {
+                if (plImportState != "running") {
+                    DownloadForegroundService.stop(appContext)
+                }
+            }
+        }
+    }
+
     private fun statusText(code: Int): String = when (code) {
         200 -> "OK"
         201 -> "Created"
+        204 -> "No Content"
         206 -> "Partial Content"
         400 -> "Bad Request"
+        401 -> "Unauthorized"
+        403 -> "Forbidden"
         404 -> "Not Found"
         500 -> "Internal Server Error"
         else -> "OK"

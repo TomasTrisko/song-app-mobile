@@ -336,6 +336,9 @@ class MainActivity : AppCompatActivity() {
         isActivityVisible = true
         wakeWebViewNow()
         pushBackgroundModeToWeb(false)
+        if (webReady && ::webView.isInitialized) {
+            webView.evaluateJavascript("window.handleAndroidResume && window.handleAndroidResume();", null)
+        }
         if (pendingInstallAfterPermission) {
             pendingInstallAfterPermission = false
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {

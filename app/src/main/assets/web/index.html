@@ -80,9 +80,11 @@
 
       <div class="chip-row lib-filter-chips" id="libraryModeChips">
         <button type="button" class="chip active" data-lib-mode="all">Vše</button>
+        <button type="button" class="chip" data-lib-mode="favorites">Oblíbené</button>
         <button type="button" class="chip" data-lib-mode="top">Nejhranější</button>
         <button type="button" class="chip" data-lib-mode="recent">Nedávno hrané</button>
       </div>
+      <div class="chip-row mood-filter-row" id="moodFilterRow" style="display:none;"></div>
 
       <div class="offline-banner" id="offlineBanner" style="display:none;">
         Offline režim – přehrávají se uložené písničky v mobilu.
@@ -117,11 +119,15 @@
         <div class="sub-toolbar">
           <button type="button" class="btn btn-primary btn-sm" id="newPlaylistBtn" style="flex:1;">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-            <span>Nový playlist</span>
+            <span>Nový</span>
           </button>
-          <button type="button" class="btn btn-secondary btn-sm" id="openPlaylistImportBtn" style="flex:1;">
+          <button type="button" class="btn btn-secondary btn-sm" id="newSmartPlaylistBtn" style="flex:1;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+            <span>Chytrý</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="openPlaylistImportBtn" style="flex:1.15;">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-            <span>Stáhnout YT playlist</span>
+            <span>Stáhnout</span>
           </button>
         </div>
         <div class="scroll-content">
@@ -189,6 +195,13 @@
               <div id="updateProgressFill" class="update-progress-fill"></div>
             </div>
           </div>
+          <button type="button" class="setting-row setting-row-btn" id="openSyncBtn">
+            <div class="setting-info">
+              <div class="setting-title">Synchronizace PC ↔ Mobil</div>
+              <div class="setting-desc">Sloučení skladeb, playlistů, nálad a statistik přes Wi-Fi nebo mobilní data.</div>
+            </div>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          </button>
           <button type="button" class="setting-row setting-row-btn" id="openStatsBtn">
             <div class="setting-info">
               <div class="setting-title">Statistiky poslechu</div>
@@ -529,6 +542,9 @@
             <div class="np-title ellipsis" id="npTitle">Nic nehraje</div>
             <div class="np-artist ellipsis" id="npArtist">Vyber písničku z knihovny</div>
           </div>
+          <button type="button" class="icon-pill fav-btn" id="npFavBtn" title="Oblíbená skladba">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
+          </button>
           <button type="button" class="icon-pill" id="npAddPlBtn" title="Přidat do playlistu">
             <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
           </button>
@@ -794,6 +810,14 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>
           <span>Zamíchat všechny písničky</span>
         </button>
+        <button type="button" class="action-item" data-menu="sync-pc">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
+          <span>Synchronizace PC ↔ Mobil</span>
+        </button>
+        <button type="button" class="action-item" data-menu="smart-playlist">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+          <span>Nový chytrý playlist</span>
+        </button>
         <button type="button" class="action-item" data-menu="stats">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
           <span>Statistiky poslechu</span>
@@ -850,16 +874,18 @@
           <div id="plImportProgressTrack" class="update-progress-track">
             <div id="plImportProgressFill" class="update-progress-fill"></div>
           </div>
+          <div class="setting-desc" style="font-size:0.74rem;margin-top:4px;">Můžeš toto okno zavřít a používat aplikaci — stahování běží v notifikační liště i při zamčeném telefonu.</div>
         </div>
         <div class="sheet-footer">
-          <button type="button" class="btn btn-secondary" id="cancelPlImportBtn" style="flex:1;">Zavřít</button>
+          <button type="button" class="btn btn-danger" id="abortPlImportBtn" style="display:none;flex:1;">Zrušit</button>
+          <button type="button" class="btn btn-secondary" id="cancelPlImportBtn" style="flex:1;">Na pozadí</button>
           <button type="submit" class="btn btn-primary" id="startPlImportBtn" style="flex:1.4;">Stáhnout playlist</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- SLIDE SHEET: LISTENING STATISTICS -->
+  <!-- SLIDE SHEET: LISTENING STATISTICS (EXTENDED + PULSE WRAPPED) -->
   <div class="sheet-overlay" id="statsSheet" style="z-index: 156;">
     <div class="sheet sheet-tall">
       <div class="sheet-handle"><span></span></div>
@@ -869,12 +895,184 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
+      <div class="chip-row stats-tabs-row" id="statsTabs">
+        <button type="button" class="chip active" data-stats-tab="overview">Přehled</button>
+        <button type="button" class="chip" data-stats-tab="artists">Interpreti &amp; Nálady</button>
+        <button type="button" class="chip" data-stats-tab="activity">Aktivita</button>
+        <button type="button" class="chip" data-stats-tab="wrapped">Wrapped</button>
+      </div>
       <div class="sheet-body" id="statsBody">
         <div class="stats-summary-grid" id="statsSummaryGrid"></div>
-        <div class="stats-section-title">Nejhranější skladby</div>
-        <div class="stats-list" id="statsTopList"></div>
-        <div class="stats-section-title">Nedávno hrané</div>
-        <div class="stats-list" id="statsRecentList"></div>
+
+        <div id="statsPanelOverview" class="stats-panel active">
+          <div class="stats-section-title">Nejhranější skladby</div>
+          <div class="stats-list" id="statsTopList"></div>
+          <div class="stats-section-title">Nedávno hrané</div>
+          <div class="stats-list" id="statsRecentList"></div>
+        </div>
+
+        <div id="statsPanelArtists" class="stats-panel">
+          <div class="stats-section-title">Top interpreti</div>
+          <div class="stats-list" id="statsTopArtistsList"></div>
+          <div class="stats-section-title">Poslech podle nálad / tagů</div>
+          <div class="stats-list" id="statsTopMoodsList"></div>
+        </div>
+
+        <div id="statsPanelActivity" class="stats-panel">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <div class="stats-section-title" style="margin:0;">Denní aktivita</div>
+            <div class="chip-row" id="statsChartRange" style="padding:0;">
+              <button type="button" class="chip active" data-range="7">7 dní</button>
+              <button type="button" class="chip" data-range="30">30 dní</button>
+            </div>
+          </div>
+          <div class="stats-chart-box" id="statsDailyChart"></div>
+          <div class="stats-section-title">Kdy posloucháš nejčastěji (0–23 h)</div>
+          <div class="stats-chart-box" id="statsHourlyChart"></div>
+        </div>
+
+        <div id="statsPanelWrapped" class="stats-panel">
+          <div id="statsWrappedCard"></div>
+          <button type="button" class="btn btn-primary btn-sm" id="shareWrappedBtn" style="width:100%;margin-top:12px;">Sdílet / kopírovat Pulse Wrapped</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLIDE SHEET: SMART PLAYLIST EDITOR -->
+  <div class="sheet-overlay" id="smartPlaylistSheet" style="z-index: 154;">
+    <div class="sheet sheet-tall">
+      <div class="sheet-handle"><span></span></div>
+      <div class="sheet-head">
+        <h2 id="smartPlModalTitle">Nový chytrý playlist</h2>
+        <button type="button" class="icon-pill icon-pill-sm" id="closeSmartPlBtn" title="Zavřít">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <form id="smartPlaylistForm" class="sheet-body">
+        <label class="form-field">
+          <span>Název chytrého playlistu *</span>
+          <input type="text" id="smartPlNameInput" required placeholder="Např. Noční Chill, Gym Hype..." />
+        </label>
+        <div class="form-field">
+          <div class="lyrics-field-head">
+            <span>Nálady / tagy</span>
+            <select id="smartPlMoodMode" class="mini-select">
+              <option value="any">Aspoň jedna (NEBO)</option>
+              <option value="all">Všechny (A)</option>
+            </select>
+          </div>
+          <div class="mood-picker-chips" id="smartPlMoodPicker"></div>
+        </div>
+        <div class="form-row-2">
+          <label class="form-field">
+            <span>Interpret obsahuje</span>
+            <input type="text" id="smartPlArtistInput" placeholder="Nepovinné" />
+          </label>
+          <label class="form-field">
+            <span>Min. přehrání</span>
+            <input type="number" id="smartPlMinPlaysInput" min="0" max="9999" value="0" />
+          </label>
+        </div>
+        <div class="form-row-2">
+          <label class="form-field">
+            <span>Řazení</span>
+            <select id="smartPlSortInput" class="mini-select" style="width:100%;padding:10px;">
+              <option value="newest">Nejnovější</option>
+              <option value="top">Nejhranější první</option>
+              <option value="recent">Nedávno hrané</option>
+              <option value="title">Název A–Z</option>
+            </select>
+          </label>
+          <label class="form-field">
+            <span>Max. skladeb (0 = vše)</span>
+            <input type="number" id="smartPlLimitInput" min="0" max="500" value="0" />
+          </label>
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin:4px 0;">
+          <label class="inline-check"><input type="checkbox" id="smartPlFavOnly" /><span>Jen oblíbené</span></label>
+          <label class="inline-check"><input type="checkbox" id="smartPlHasLyrics" /><span>Jen s lyrics</span></label>
+        </div>
+        <div class="smart-pl-preview" id="smartPlPreview">Odpovídá 0 skladeb</div>
+        <div class="sheet-footer">
+          <button type="button" class="btn btn-secondary" id="cancelSmartPlBtn" style="flex:1;">Zrušit</button>
+          <button type="submit" class="btn btn-primary" style="flex:1.4;">Uložit chytrý playlist</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- SLIDE SHEET: QUICK SONG MOODS -->
+  <div class="sheet-overlay" id="songMoodsSheet" style="z-index: 158;">
+    <div class="sheet">
+      <div class="sheet-handle"><span></span></div>
+      <div class="sheet-head">
+        <h2>Nálady a tagy</h2>
+        <button type="button" class="icon-pill icon-pill-sm" id="closeSongMoodsBtn" title="Zavřít">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <div class="setting-desc">Písnička: <strong id="quickMoodsSongName" style="color:var(--text-primary);"></strong></div>
+        <div class="mood-picker-chips" id="quickMoodPicker"></div>
+        <div class="import-row">
+          <input type="text" id="quickMoodCustomInput" placeholder="Vlastní tag (např. Auto, Rock)..." />
+          <button type="button" class="btn btn-secondary btn-sm" id="quickMoodAddBtn">+ Přidat</button>
+        </div>
+        <div class="sheet-footer">
+          <button type="button" class="btn btn-primary" id="saveQuickMoodsBtn" style="flex:1;">Uložit nálady</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SLIDE SHEET: PC <-> MOBILE SYNC (WI-FI & MOBILE DATA) -->
+  <div class="sheet-overlay" id="syncSheet" style="z-index: 157;">
+    <div class="sheet sheet-tall">
+      <div class="sheet-handle"><span></span></div>
+      <div class="sheet-head">
+        <h2>Synchronizace PC ↔ Mobil</h2>
+        <button type="button" class="icon-pill icon-pill-sm" id="closeSyncBtn" title="Zavřít">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="sheet-body">
+        <div class="setting-desc">V Pulse na PC otevři <strong>Sync PC ↔ Mobil</strong> a zapni synchronizaci. Pro lokální Wi-Fi vlož LAN adresu, pro <strong>mobilní data</strong> zapni na PC tunel a vlož HTTPS adresu (nebo vlož celý <code>pulse-sync://</code> kód).</div>
+        <button type="button" class="btn btn-secondary btn-sm" id="syncPasteCodeBtn" style="width:100%;">Vložit kód / adresu ze schránky</button>
+        <label class="form-field">
+          <span>Adresa PC (Wi-Fi http://192.168... nebo Tunel https://...)</span>
+          <input type="text" id="syncPcUrlInput" placeholder="http://192.168.1.10:8080 nebo https://..." />
+        </label>
+        <div class="form-row-2">
+          <label class="form-field">
+            <span>6místný PIN z PC</span>
+            <input type="text" id="syncPinInput" inputmode="numeric" maxlength="10" placeholder="123456" />
+          </label>
+          <label class="form-field">
+            <span>Režim synchronizace</span>
+            <select id="syncModeSelect" class="mini-select" style="width:100%;padding:10px;">
+              <option value="merge">Sloučit obousměrně (PC ↔ Mobil)</option>
+              <option value="pc_to_mobile">Jen z PC → Mobil</option>
+              <option value="mobile_to_pc">Jen z Mobilu → PC</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="syncPreviewBox" class="smart-pl-preview" style="display:none;"></div>
+
+        <div id="syncStatusBox" class="update-status-box" style="display:none;">
+          <div id="syncStatusText" class="update-status-text"></div>
+          <div class="update-progress-track">
+            <div id="syncProgressFill" class="update-progress-fill"></div>
+          </div>
+          <div class="setting-desc" style="font-size:0.74rem;margin-top:4px;">Synchronizace běží na pozadí i při zamčeném telefonu.</div>
+        </div>
+
+        <div class="sheet-footer">
+          <button type="button" class="btn btn-danger" id="syncCancelBtn" style="display:none;flex:1;">Zrušit</button>
+          <button type="button" class="btn btn-secondary" id="syncPreviewBtn" style="flex:1;">Zkontrolovat</button>
+          <button type="button" class="btn btn-primary" id="syncStartBtn" style="flex:1.3;">Sloučit knihovny</button>
+        </div>
       </div>
     </div>
   </div>
@@ -937,12 +1135,27 @@
       </div>
       <form id="songForm" class="sheet-body">
         <div class="url-import-box" id="urlImportBox">
-          <div class="setting-title">Import z YouTube / YT Music / Spotify odkazu</div>
-          <button type="button" class="clipboard-pill" id="pasteClipboardSongBtn" style="display:none;"></button>
-          <div class="import-row">
-            <input type="url" id="importUrlInput" placeholder="https://open.spotify.com/track/... nebo YouTube" />
-            <button type="button" class="btn btn-primary btn-sm" id="importUrlBtn">Načíst</button>
+          <div class="import-mode-tabs" id="importModeTabs">
+            <button type="button" class="import-tab active" data-import-tab="yt-search">Hledat na YouTube</button>
+            <button type="button" class="import-tab" data-import-tab="url">Odkaz (YT / Spotify)</button>
           </div>
+
+          <div id="importPaneSearch" class="import-pane">
+            <div class="import-row">
+              <input type="search" id="ytSearchInput" placeholder="Název skladby nebo interpreta..." />
+              <button type="button" class="btn btn-primary btn-sm" id="ytSearchBtn">Hledat</button>
+            </div>
+            <div id="ytSearchResults" class="yt-search-results" style="display:none;"></div>
+          </div>
+
+          <div id="importPaneUrl" class="import-pane" style="display:none;">
+            <button type="button" class="clipboard-pill" id="pasteClipboardSongBtn" style="display:none;"></button>
+            <div class="import-row">
+              <input type="url" id="importUrlInput" placeholder="https://open.spotify.com/track/... nebo YouTube" />
+              <button type="button" class="btn btn-primary btn-sm" id="importUrlBtn">Načíst</button>
+            </div>
+          </div>
+
           <div id="importStatus" class="import-status" style="display:none;"></div>
         </div>
 
@@ -959,6 +1172,18 @@
             <span>Album</span>
             <input type="text" id="albumInput" placeholder="Nepovinné" />
           </label>
+        </div>
+
+        <div class="form-field">
+          <div class="lyrics-field-head">
+            <span>Nálady / Tagy</span>
+            <label class="inline-check" style="font-size:0.78rem;"><input type="checkbox" id="favoriteInput" /><span>Oblíbená</span></label>
+          </div>
+          <div class="mood-picker-chips" id="songMoodPicker"></div>
+          <div class="import-row" style="margin-top:6px;">
+            <input type="text" id="customMoodInput" placeholder="Vlastní nálada nebo tag..." />
+            <button type="button" class="btn btn-secondary btn-xs" id="addCustomMoodBtn">+ Tag</button>
+          </div>
         </div>
 
         <div class="file-picker-row">
@@ -1099,6 +1324,21 @@
       </div>
     </div>
   </div>
+
+  <!-- FLOATING CORNER BACKGROUND DOWNLOAD / SYNC PROGRESS BADGE -->
+  <button type="button" class="bg-download-fab" id="bgTaskCorner" style="display:none;" title="Zobrazit průběh stahování / synchronizace">
+    <div class="bg-dl-ring-wrap">
+      <svg class="bg-dl-ring" width="36" height="36" viewBox="0 0 38 38">
+        <circle class="bg-dl-ring-bg" cx="19" cy="19" r="15.5"></circle>
+        <circle class="bg-dl-ring-fg" id="bgDlRingFg" cx="19" cy="19" r="15.5" stroke-dasharray="97.4" stroke-dashoffset="97.4"></circle>
+      </svg>
+      <svg class="bg-dl-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+    </div>
+    <div class="bg-dl-meta">
+      <div class="bg-dl-title ellipsis" id="bgDlCornerTitle">Stahuji...</div>
+      <div class="bg-dl-sub ellipsis" id="bgDlCornerSub">0 / 0</div>
+    </div>
+  </button>
 
   <div class="toast" id="toast"></div>
   <audio id="audioPlayer" crossorigin="anonymous" preload="metadata"></audio>
