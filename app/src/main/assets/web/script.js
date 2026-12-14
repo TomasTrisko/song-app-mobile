@@ -4418,13 +4418,13 @@ function updateAutoTagCoverageBadge() {
   b.textContent = `${withMood}/${total} nálady • ${withBpm}/${total} BPM`;
 }
 
-async function runSingleAutoTag(title, artist, targetList, pickerId, bpmInputId, btnId) {
+async function runSingleAutoTag(title, artist, targetList, pickerId, bpmInputId, btnId, songId = "") {
   if (!state.serverAvailable) { showToast("Vyžaduje připojení k internetu.", true); return; }
   if (!title) { showToast("Nejprve zadej název písničky.", true); return; }
   const btn = $(btnId), orig = btn ? btn.textContent : "";
   if (btn) { btn.disabled = true; btn.textContent = "Hledám..."; }
   try {
-    const r = await fetch("/api/auto-tag", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, artist }) });
+    const r = await fetch("/api/auto-tag", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ songId: songId || "", title, artist }) });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || "Auto-tag selhal");
     const foundMoods = Array.isArray(d.moods) ? d.moods : [];
@@ -5074,10 +5074,10 @@ on("syncModeTrigger", "click", () => {
 
 on("startAutoTagAllBtn", "click", startAutoTagAll);
 on("cancelAutoTagAllBtn", "click", async () => { try { await fetch("/api/auto-tag-cancel", { method: "POST" }); showToast("Ruším auto-tagování..."); pollAutoTagStatus(false); } catch {} });
-on("modalAutoTagBtn", "click", () => runSingleAutoTag($("titleInput").value.trim(), $("artistInput").value.trim(), state.modalSelectedMoods, "songMoodPicker", "bpmInput", "modalAutoTagBtn"));
+on("modalAutoTagBtn", "click", () => runSingleAutoTag($("titleInput").value.trim(), $("artistInput").value.trim(), state.modalSelectedMoods, "songMoodPicker", "bpmInput", "modalAutoTagBtn", state.editingId || ""));
 on("quickAutoTagBtn", "click", () => {
   const s = getSongById(state.quickMoodSongId); if (!s) return;
-  runSingleAutoTag(s.title, s.artist || "", state.quickSelectedMoods, "quickMoodPicker", "quickBpmInput", "quickAutoTagBtn");
+  runSingleAutoTag(s.title, s.artist || "", state.quickSelectedMoods, "quickMoodPicker", "quickBpmInput", "quickAutoTagBtn", s.id);
 });
 
 on("closeSongMoodsBtn", "click", () => $("songMoodsSheet").classList.remove("open"));
