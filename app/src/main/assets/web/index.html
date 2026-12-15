@@ -1035,7 +1035,10 @@
       </div>
       <div class="sheet-body">
         <div class="setting-desc">V Pulse na PC otevři <strong>Sync PC ↔ Mobil</strong> a zapni synchronizaci. Pro lokální Wi-Fi vlož LAN adresu, pro <strong>mobilní data</strong> zapni na PC tunel a vlož HTTPS adresu (nebo vlož celý <code>pulse-sync://</code> kód).</div>
-        <button type="button" class="btn btn-secondary btn-sm" id="syncPasteCodeBtn" style="width:100%;">Vložit kód / adresu ze schránky</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="syncDiscoverBtn" style="flex:1;">Najít PC na Wi-Fi</button>
+          <button type="button" class="btn btn-secondary btn-sm" id="syncPasteCodeBtn" style="flex:1;">Vložit kód</button>
+        </div>
         <label class="form-field">
           <span>Adresa PC (Wi-Fi http://192.168... nebo Tunel https://...)</span>
           <input type="text" id="syncPcUrlInput" placeholder="http://192.168.1.10:8080 nebo https://..." />

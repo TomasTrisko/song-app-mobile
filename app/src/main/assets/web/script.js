@@ -111,10 +111,6 @@ const SELECT_OPTIONS = {
     { value: "only", label: "Jen překlad", sub: "Zobrazí pouze přeložené řádky" },
     { value: "original", label: "Originál", sub: "Ponechá originál s rychlým přepnutím" },
   ],
-  smartMoodMode: [
-    { value: "any", label: "Aspoň jedna (NEBO)", sub: "Skladba má alespoň jednu vybranou náladu" },
-    { value: "all", label: "Všechny vybrané (A)", sub: "Skladba musí mít všechny vybrané nálady" },
-  ],
   smartSortBy: [
     { value: "newest", label: "Nejnovější", sub: "Podle data přidání" },
     { value: "bpm-asc", label: "BPM: nejpomalejší → nejrychlejší", sub: "Od nejméně BPM po nejvíce" },
@@ -124,9 +120,9 @@ const SELECT_OPTIONS = {
     { value: "title", label: "Název A–Z", sub: "Abecedně podle názvu" },
   ],
   syncMode: [
-    { value: "merge", label: "Sloučit obousměrně", sub: "PC ↔ Mobil (stáhne i nahraje chybějící + sloučí tagy/BPM/statistiky)" },
-    { value: "pc_to_mobile", label: "Jen z PC → Mobil", sub: "Stáhne nové skladby z PC do mobilu + sloučí metadata" },
-    { value: "mobile_to_pc", label: "Jen z Mobilu → PC", sub: "Nahraje nové skladby z mobilu na PC + sloučí metadata" },
+    { value: "merge", label: "Sloučit obousměrně", sub: "PC ↔ Mobil (stáhne i nahraje chybějící + sloučí BPM, playlisty a statistiky)" },
+    { value: "pc_to_mobile", label: "Jen z PC → Mobil", sub: "Stáhne nové skladby z PC do mobilu (PC nemění)" },
+    { value: "mobile_to_pc", label: "Jen z Mobilu → PC", sub: "Nahraje nové skladby z mobilu na PC (mobil nemění)" },
   ],
 };
 
@@ -217,12 +213,9 @@ const ICONS = {
   trash: (sz = 18) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path></svg>`,
   refresh: (sz = 15) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>`,
   image: (sz = 20) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>`,
-  heart: (sz = 17, filled = false) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="${filled ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>`,
   sparkle: (sz = 18) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>`,
   download: (sz = 17) => `<svg width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`,
 };
-
-const PRESET_MOODS = ["Chill", "Energie", "Gym", "Focus", "Noční jízda", "Smutné", "Party", "Gaming", "Phonk", "Lofi"];
 
 function loadRawLocalSettings() {
   try {
@@ -277,18 +270,12 @@ const state = {
   fsLyricsOpen: false,
   isBackground: false,
   libraryMode: "all",
-  activeMoodFilter: "",
   stats: {},
   statsActiveTab: "overview",
   statsChartDays: 7,
   editingSmartPlaylistId: null,
-  quickMoodSongId: null,
-  modalSelectedMoods: [],
-  smartModalMoods: [],
-  smartModalMoodMode: "any",
   smartModalSortBy: "newest",
   pcSyncMode: "merge",
-  quickSelectedMoods: [],
   upNextQueue: [],
   shuffleHistory: [],
   shuffleCursor: -1,
@@ -355,18 +342,8 @@ function getSongById(id) {
   return songMap.get(id) || state.songs.find((s) => s.id === id) || null;
 }
 
-function getAllAvailableMoods() {
-  const set = new Set(PRESET_MOODS);
-  for (const s of state.songs) {
-    if (Array.isArray(s.moods)) s.moods.forEach((m) => { if (m && m.trim()) set.add(m.trim()); });
-  }
-  return [...set];
-}
-
 function evaluateSmartRules(rules) {
   if (!rules || typeof rules !== "object") return [...state.songs];
-  const rMoods = Array.isArray(rules.moods) ? rules.moods.map((m) => String(m).toLowerCase()) : [];
-  const moodMode = rules.moodMode === "all" ? "all" : "any";
   const artistQ = String(rules.artistQuery || "").trim().toLowerCase();
   const minPlays = Math.max(0, Number(rules.minPlays || 0));
   const minBpm = Math.max(0, Number(rules.minBpm || 0));
@@ -378,14 +355,6 @@ function evaluateSmartRules(rules) {
     const sBpm = Number(s.bpm || 0);
     if (minBpm > 0 && sBpm < minBpm) return false;
     if (maxBpm > 0 && (sBpm <= 0 || sBpm > maxBpm)) return false;
-    if (rMoods.length) {
-      const sMoods = (Array.isArray(s.moods) ? s.moods : []).map((m) => String(m).toLowerCase());
-      if (moodMode === "all") {
-        if (!rMoods.every((m) => sMoods.includes(m))) return false;
-      } else {
-        if (!rMoods.some((m) => sMoods.includes(m))) return false;
-      }
-    }
     return true;
   });
   const sortBy = rules.sortBy || "newest";
@@ -1093,7 +1062,7 @@ function updateSettingsStatsPreview() {
 
 function computeStatsInsights() {
   let totSec = 0, totPlays = 0, listenedCount = 0;
-  const artistMap = new Map(), moodMap = new Map();
+  const artistMap = new Map();
   const enriched = state.songs.map((s) => {
     const st = getSongStat(s.id);
     totSec += st.totalSeconds; totPlays += st.playCount;
@@ -1103,12 +1072,6 @@ function computeStatsInsights() {
       const ca = artistMap.get(aName) || { name: aName, seconds: 0, plays: 0, songCount: 0 };
       ca.seconds += st.totalSeconds; ca.plays += st.playCount; ca.songCount++;
       artistMap.set(aName, ca);
-      const ms = Array.isArray(s.moods) ? s.moods : [];
-      for (const m of ms) {
-        const cm = moodMap.get(m) || { name: m, seconds: 0, plays: 0, songCount: 0 };
-        cm.seconds += st.totalSeconds; cm.plays += st.playCount; cm.songCount++;
-        moodMap.set(m, cm);
-      }
     }
     return { song: s, ...st };
   });
@@ -1136,9 +1099,8 @@ function computeStatsInsights() {
   const topSongs = enriched.filter((x) => x.totalSeconds > 0 || x.playCount > 0).sort((a, b) => (b.totalSeconds - a.totalSeconds) || (b.playCount - a.playCount));
   const recentSongs = enriched.filter((x) => x.lastPlayedAt > 0).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
   const topArtists = [...artistMap.values()].sort((a, b) => (b.seconds - a.seconds) || (b.plays - a.plays));
-  const topMoods = [...moodMap.values()].sort((a, b) => (b.seconds - a.seconds) || (b.plays - a.plays));
 
-  return { totSec, totPlays, listenedCount, streak, avgSecPerDay, peakHour, daily, hourly, topSongs, recentSongs, topArtists, topMoods };
+  return { totSec, totPlays, listenedCount, streak, avgSecPerDay, peakHour, daily, hourly, topSongs, recentSongs, topArtists };
 }
 
 function renderStatsSheet() {
@@ -1702,14 +1664,41 @@ function getSyncUrlAndPin() {
   const parsed = parseSyncConnectString(rawUrl);
   if (parsed && rawUrl.toLowerCase().startsWith("pulse-sync://")) {
     rawUrl = parsed.url;
-    $("syncPcUrlInput").value = rawUrl;
     if (!pin && parsed.pin) { pin = parsed.pin; $("syncPinInput").value = pin; }
   } else if (rawUrl && !/^https?:\/\//i.test(rawUrl)) {
-    const isLocalIp = /^(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?(?:\/.*)?$/.test(rawUrl) || /^localhost(?::\d+)?/i.test(rawUrl);
+    const isLocalIp = /^(?:\d{1,3}\.){3}\d{1,3}(?:[:.\s\d]+)?(?:\/.*)?$/.test(rawUrl) || /^localhost(?:[:.\s\d]+)?/i.test(rawUrl);
     rawUrl = `${isLocalIp ? "http" : "https"}://${rawUrl}`;
-    $("syncPcUrlInput").value = rawUrl;
   }
-  return { url: rawUrl.replace(/\/+$/, ""), pin };
+  rawUrl = rawUrl
+    .replace(/:(\d{2})[:.\s](\d{2})(?=\/|$)/, ":$1$2")
+    .replace(/^(http:\/\/(?:\d{1,3}\.){3}\d{1,3})\/?$/i, "$1:8080")
+    .replace(/\/+$/, "");
+  if (rawUrl) $("syncPcUrlInput").value = rawUrl;
+  return { url: rawUrl, pin };
+}
+
+async function discoverPcOnLan() {
+  const btn = $("syncDiscoverBtn"), box = $("syncPreviewBox");
+  btn.disabled = true; btn.textContent = "Hledám PC...";
+  box.style.display = "block"; box.textContent = "Prohledávám Wi-Fi síť (port 8080)...";
+  try {
+    const r = await fetch("/api/sync/discover", { method: "POST" });
+    const d = await r.json();
+    const list = Array.isArray(d.found) ? d.found : [];
+    if (list.length > 0) {
+      $("syncPcUrlInput").value = list[0].url;
+      state.settings.syncPcUrl = list[0].url; saveSettings(true);
+      box.innerHTML = `Nalezeno <strong>${escapeHtml(list[0].app || "Pulse Desktop")}</strong> na <code>${escapeHtml(list[0].url)}</code> (${list[0].songCount} skladeb). Zadej PIN z PC a klepni na Sloučit.`;
+      triggerHaptic("light");
+      showToast(`PC nalezeno: ${list[0].url}`);
+    } else {
+      box.textContent = d.error || "Žádné PC s Pulse na této Wi-Fi nenalezeno. Zapni Sync na PC a klikni tam na „Povolit ve Windows Firewallu“.";
+    }
+  } catch (err) {
+    box.textContent = `Chyba hledání: ${err.message}`;
+  } finally {
+    btn.disabled = false; btn.textContent = "Najít PC na Wi-Fi";
+  }
 }
 
 async function previewPcSync() {
@@ -1866,10 +1855,7 @@ function songCardHtml(song) {
     </div>`;
 }
 
-function renderMoodFilterRow() {}
-
 function renderLibrary() {
-  renderMoodFilterRow();
   let list = sortSongsList(state.songs);
   if (state.libraryMode === "top") {
     list = [...state.songs]
@@ -1882,10 +1868,6 @@ function renderLibrary() {
     list = [...state.songs]
       .filter((s) => getSongStat(s.id).lastPlayedAt > 0)
       .sort((a, b) => getSongStat(b.id).lastPlayedAt - getSongStat(a.id).lastPlayedAt);
-  }
-  if (state.activeMoodFilter) {
-    const mf = state.activeMoodFilter.toLowerCase();
-    list = list.filter((s) => Array.isArray(s.moods) && s.moods.some((m) => String(m).toLowerCase() === mf));
   }
   $("libraryCountLabel").textContent = `${state.songs.length} písniček`;
   $("offlineCountLabel").textContent = String(state.songs.length);
@@ -3965,19 +3947,6 @@ function cleanupStaging() {
   state.stagingToken = null;
 }
 
-function renderMoodPickerChips(containerId, selectedArr) {
-  const box = $(containerId); if (!box) return;
-  const all = [...new Set([...getAllAvailableMoods(), ...selectedArr])];
-  const selSet = new Set(selectedArr.map((x) => x.toLowerCase()));
-  box.innerHTML = all.map((m) => `<button type="button" class="mood-chip ${selSet.has(m.toLowerCase()) ? "active" : ""}" data-pick-mood="${escapeHtml(m)}">${escapeHtml(m)}</button>`).join("");
-}
-
-function toggleMoodInList(list, mood) {
-  const m = String(mood || "").trim(); if (!m) return;
-  const idx = list.findIndex((x) => x.toLowerCase() === m.toLowerCase());
-  if (idx >= 0) list.splice(idx, 1); else list.push(m);
-}
-
 function setImportTab(tab) {
   $("importModeTabs").querySelectorAll(".import-tab").forEach((b) => b.classList.toggle("active", b.dataset.importTab === tab));
   $("importPaneSearch").style.display = tab === "yt-search" ? "flex" : "none";
@@ -4026,7 +3995,6 @@ function openAddModal() {
   state.pendingAudioFile = null;
   state.pendingCoverFile = null;
   state.removeCoverFlag = false;
-  state.modalSelectedMoods = [];
   $("modalTitle").textContent = "Přidat písničku";
   $("saveSongBtn").textContent = "Uložit písničku";
   $("songForm").reset();
@@ -4051,7 +4019,6 @@ function openEditModal(id) {
   state.pendingAudioFile = null;
   state.pendingCoverFile = null;
   state.removeCoverFlag = false;
-  state.modalSelectedMoods = Array.isArray(song.moods) ? [...song.moods] : [];
   $("modalTitle").textContent = "Upravit písničku";
   $("saveSongBtn").textContent = "Uložit změny";
   $("urlImportBox").style.display = "none";
@@ -4159,7 +4126,6 @@ async function saveSong(e) {
   try {
     const payload = {
       title, artist, album: $("albumInput").value.trim(), lyrics: $("lyricsInput").value,
-      moods: [...state.modalSelectedMoods],
       bpm: Math.max(0, Math.min(350, Number($("bpmInput").value || 0) || 0)),
       stagingToken: !state.editingId ? state.stagingToken : null,
       useStagedAudio: !state.pendingAudioFile,
@@ -4501,8 +4467,6 @@ async function startAutoTagAll() {
 
 function readSmartRulesFromForm() {
   return {
-    moods: [...state.smartModalMoods],
-    moodMode: state.smartModalMoodMode || "any",
     artistQuery: $("smartPlArtistInput").value.trim(),
     minPlays: Math.max(0, Number($("smartPlMinPlaysInput").value || 0)),
     minBpm: Math.max(0, Number($("smartPlMinBpmInput").value || 0)),
@@ -4547,8 +4511,6 @@ function openSmartPlaylistSheet(plId = null) {
   $("smartPlModalTitle").textContent = pl ? "Upravit chytrý playlist" : "Nový chytrý / BPM playlist";
   $("smartPlNameInput").value = pl?.name || "";
   $("smartPlNameInput").dataset.autoFilled = "";
-  state.smartModalMoods = [];
-  state.smartModalMoodMode = "any";
   state.smartModalSortBy = r.sortBy || "newest";
   $("smartPlSortLabel").textContent = optionLabel("smartSortBy", state.smartModalSortBy);
   $("smartPlArtistInput").value = r.artistQuery || "";
@@ -5058,8 +5020,6 @@ on("statsChartRange", "click", (e) => {
 on("statsBody", "click", (e) => {
   const art = e.target.closest("[data-stats-artist]");
   if (art) { closeStatsSheet(); openSearchDrawer(); $("searchInput").value = art.dataset.statsArtist; state.search = art.dataset.statsArtist; renderSearch(); return; }
-  const md = e.target.closest("[data-stats-mood]");
-  if (md) { closeStatsSheet(); switchTab("Library"); state.activeMoodFilter = md.dataset.statsMood; renderLibrary(); return; }
   const row = e.target.closest("[data-stats-play]");
   if (!row) return;
   const id = row.dataset.statsPlay;
@@ -5125,6 +5085,7 @@ on("ytSearchResults", "click", (e) => {
 on("openSyncBtn", "click", openSyncSheet);
 on("closeSyncBtn", "click", () => $("syncSheet").classList.remove("open"));
 on("syncSheet", "click", (e) => { if (e.target === $("syncSheet")) $("syncSheet").classList.remove("open"); });
+on("syncDiscoverBtn", "click", discoverPcOnLan);
 on("syncPasteCodeBtn", "click", pasteSyncFromClipboard);
 on("syncPreviewBtn", "click", previewPcSync);
 on("syncStartBtn", "click", startPcSync);

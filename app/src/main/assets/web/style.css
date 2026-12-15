@@ -1311,15 +1311,7 @@ body.keyboard-open .sheet-body {
 .yt-result-sub { font-size: 0.7rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .yt-result-actions { display: flex; gap: 5px; flex-shrink: 0; }
 
-.mood-filter-row { padding-top: 0; }
 .mood-picker-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.mood-chip {
-  display: inline-flex; align-items: center; gap: 4px;
-  padding: 6px 11px; border-radius: 999px;
-  border: 1px solid var(--border); background: rgba(255, 255, 255, 0.04);
-  color: var(--text-secondary); font-size: 0.76rem; font-weight: 600; cursor: pointer;
-}
-.mood-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text-light); }
 .inline-check { display: inline-flex; align-items: center; gap: 7px; font-size: 0.82rem; color: var(--text-secondary); cursor: pointer; }
 .inline-check input[type="checkbox"] {
   -webkit-appearance: none; appearance: none; width: 18px; height: 18px; border-radius: 5px;
@@ -1342,13 +1334,6 @@ body.keyboard-open .sheet-body {
   padding: 10px 12px; border-radius: var(--radius-sm);
   background: var(--accent-soft); border: 1px solid rgba(var(--accent-rgb), 0.35);
   color: var(--accent-text-light); font-size: 0.82rem; font-weight: 600;
-}
-.fav-btn.active { color: #f43f5e; border-color: rgba(244, 63, 94, 0.45); background: rgba(244, 63, 94, 0.14); }
-.fav-btn.active svg { fill: #f43f5e; }
-.card-fav-dot {
-  position: absolute; top: 7px; left: 7px; width: 22px; height: 22px; border-radius: 50%;
-  background: rgba(11, 13, 18, 0.76); color: #f43f5e;
-  display: flex; align-items: center; justify-content: center; pointer-events: none;
 }
 
 /* Extended Stats & Wrapped */
