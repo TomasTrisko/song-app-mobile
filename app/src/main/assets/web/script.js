@@ -2709,7 +2709,7 @@ function openFsLyrics(styleOverride = null) {
   $("fsLyricsOverlay").classList.add("open");
   setAndroidKeepScreenOn(true);
   vizSizeCache.delete("fsVisualizerCanvas");
-  applyFsStyle(styleOverride || state.settings.fsDefaultStyle || "lyrics");
+  applyFsStyle(styleOverride || state.settings.fsStyle || state.settings.fsDefaultStyle || "lyrics");
   syncFsVizLabel();
   lastSeekPctStr = "";
   lastSeekCurStr = "";
@@ -7075,6 +7075,8 @@ on("setLwVisualizerTrigger", "click", () => {
 on("setFsDefaultStyleTrigger", "click", () => {
   openCustomSelect("Výchozí styl Fullscreenu", SELECT_OPTIONS.fsDefaultStyle, state.settings.fsDefaultStyle || "lyrics", (val) => {
     state.settings.fsDefaultStyle = val;
+    state.settings.fsStyle = val;
+    applyFsStyle(val);
     $("setFsDefaultStyleLabel").textContent = optionLabel("fsDefaultStyle", val);
     saveSettings(true);
     showToast(`Výchozí styl Fullscreenu: ${optionLabel("fsDefaultStyle", val)}`);

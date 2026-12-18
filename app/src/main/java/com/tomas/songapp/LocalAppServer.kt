@@ -18,6 +18,7 @@ import java.io.*
 import java.net.*
 import java.nio.charset.StandardCharsets
 import java.text.Normalizer
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -729,7 +730,7 @@ class LocalAppServer(private val appContext: Context) {
                 sendError(out, 409, "Počkej na dokončení stahování nebo synchronizace.")
                 return
             }
-            val songsArr = readSongs()
+            val songsArr = synchronized(jsonLock) { readJsonArray(songsJsonFile) }
             val validIds = HashSet<String>()
             val refPaths = HashSet<String>()
             for (i in 0 until songsArr.length()) {

@@ -867,13 +867,18 @@
     }
 
     const padX = 96;
-    const headerY = lcard.ratio === "story" ? 230 : 100;
-    const covSize = 196;
+    const headerY = lcard.ratio === "story" ? 210 : 86;
+    const covSize = 300;
     ctx.save();
-    roundRectPath(ctx, padX, headerY, covSize, covSize, 28);
+    roundRectPath(ctx, padX, headerY, covSize, covSize, 36);
     ctx.clip();
     if (lcard.coverImg) {
-      ctx.drawImage(lcard.coverImg, padX, headerY, covSize, covSize);
+      const iw = lcard.coverImg.naturalWidth || lcard.coverImg.width || covSize;
+      const ih = lcard.coverImg.naturalHeight || lcard.coverImg.height || covSize;
+      const side = Math.min(iw, ih);
+      const sx = Math.round((iw - side) / 2);
+      const sy = Math.round((ih - side) / 2);
+      ctx.drawImage(lcard.coverImg, sx, sy, side, side, padX, headerY, covSize, covSize);
     } else {
       const cg = ctx.createLinearGradient(padX, headerY, padX + covSize, headerY + covSize);
       cg.addColorStop(0, `rgb(${rgb1})`);
@@ -887,7 +892,8 @@
     const metaMaxW = W - metaX - padX;
     ctx.fillStyle = "#ffffff";
     ctx.font = "800 56px system-ui, -apple-system, Roboto, sans-serif";
-    const titleLines = wrapCanvasText(ctx, lcard.song.title || "Bez názvu", metaMaxW).slice(0, 2);
+    const cardTitle = typeof getDisplaySongTitle === "function" ? getDisplaySongTitle(lcard.song) : (lcard.song.title || "Bez názvu");
+    const titleLines = wrapCanvasText(ctx, cardTitle, metaMaxW).slice(0, 2);
     const titleLineH = 64;
     const artistGap = 14;
     const artistFontH = 40;
@@ -914,7 +920,7 @@
     if (wrappedAll[wrappedAll.length - 1] === "") wrappedAll.pop();
 
     const blockHeight = wrappedAll.reduce((acc, l) => acc + (l === "" ? Math.round(lineHeight * 0.45) : lineHeight), 0);
-    const areaTop = headerY + covSize + 70;
+    const areaTop = headerY + covSize + 48;
     const areaBottom = H - (lcard.ratio === "story" ? 230 : 140);
     let y = Math.max(areaTop + fontSize, areaTop + (areaBottom - areaTop - blockHeight) / 2 + fontSize);
 
