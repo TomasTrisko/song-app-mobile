@@ -23,6 +23,9 @@ const DEFAULT_SETTINGS = {
   lastVolume: 40,
   lastPitch: 0,
   lastReverb: 0,
+  lastAudio8D: false,
+  playerStyle: "classic",
+  fsStyle: "lyrics",
   lastShuffle: false,
   lastRepeat: "off",
   rememberPlaybackState: true,
@@ -255,6 +258,7 @@ const state = {
   syncCursor: -1,
   pitchSemitones: 0,
   reverbPercent: 0,
+  audio8D: false,
   shuffle: false,
   repeatMode: "off",
   loopA: null,
@@ -280,11 +284,19 @@ const state = {
   shuffleHistory: [],
   shuffleCursor: -1,
   shuffleBags: {},
+  shufflePreview: [],
 };
 
 let songMap = new Map();
+let songSearchMap = new Map();
 function rebuildSongIndex() {
-  songMap = new Map(state.songs.map((s) => [s.id, s]));
+  songMap = new Map();
+  songSearchMap = new Map();
+  for (let i = 0; i < state.songs.length; i++) {
+    const s = state.songs[i];
+    songMap.set(s.id, s);
+    songSearchMap.set(s.id, `${s.title || ""}\n${s.artist || ""}\n${s.album || ""}\n${s.lyrics || ""}`.toLowerCase());
+  }
 }
 
 const $ = (id) => document.getElementById(id);
@@ -796,7 +808,11 @@ window.handleAndroidResume = function () {
 
 window.handleAndroidBack = function () {
   const sheets = [
+    "lyricCardSheet",
+    "quizSheet",
+    "tournamentSheet",
     "lyricActionSheet",
+    "queueSheet",
     "customSelectSheet",
     "duplicateModal",
     "deleteModal",
@@ -815,6 +831,9 @@ window.handleAndroidBack = function () {
     const el = $(id);
     if (el && el.classList.contains("open")) {
       if (id === "songModal") closeSongModal();
+      else if (id === "tournamentSheet" && window.pulseFun) window.pulseFun.closeTournament();
+      else if (id === "quizSheet" && window.pulseFun) window.pulseFun.closeQuiz();
+      else if (id === "lyricCardSheet" && window.pulseFun) window.pulseFun.closeLyricCard();
       else el.classList.remove("open");
       return true;
     }
@@ -1404,6 +1423,9 @@ function openNowPlaying(tab = null) {
   sheet.style.opacity = "";
   sheet.classList.add("open");
   renderNowPlaying();
+  lastSeekPctStr = "";
+  lastSeekCurStr = "";
+  lastSeekTotStr = "";
   updateSeekbarUI();
   if (!isAudioPaused()) startAnimationLoop();
 }
@@ -1415,6 +1437,7 @@ function closeNowPlaying() {
   sheet.style.transform = "";
   sheet.style.opacity = "";
   sheet.classList.remove("open");
+  releaseCanvas("npVisualizerCanvas");
   if (!isAudioPaused()) startAnimationLoop();
 }
 
@@ -1950,7 +1973,7 @@ function renderSearch() {
     if (f === "lyrics" && !(s.lyrics && s.lyrics.trim())) return false;
     if (f === "audio" && !s.audioFile) return false;
     if (!q) return true;
-    return [s.title, s.artist, s.album, s.lyrics, ...(Array.isArray(s.moods) ? s.moods : [])].some((v) => String(v || "").toLowerCase().includes(q));
+    return (songSearchMap.get(s.id) || "").includes(q);
   });
   list = sortSongsList(list);
   const el = $("searchResults");
@@ -2464,6 +2487,18 @@ function renderFsLyrics(force = false) {
   $("fsArtist").textContent = song.artist || "";
   $("fsBgCover").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
   $("fsCoverMini").innerHTML = renderCoverHtml(song, 18);
+  const fvc = $("fsVinylCover"), fpc = $("fsPosterCover");
+  if (fvc) fvc.innerHTML = renderCoverHtml(song, 36);
+  if (fpc) fpc.innerHTML = renderCoverHtml(song, 54);
+  if ($("fsPosterTitle")) $("fsPosterTitle").textContent = song.title || "Bez názvu";
+  if ($("fsPosterArtist")) $("fsPosterArtist").textContent = song.artist || "";
+  if ($("fsPosterMeta")) {
+    const bits = [];
+    if (song.album) bits.push(`<span class="fs-stage-pill">${escapeHtml(song.album)}</span>`);
+    if (song.bpm) bits.push(`<span class="fs-stage-pill">${Number(song.bpm)} BPM</span>`);
+    if (state.audio8D) bits.push(`<span class="fs-stage-pill accent">8D Audio</span>`);
+    $("fsPosterMeta").innerHTML = bits.join("");
+  }
 
   const selectedLang = state.activeTranslationLang || getSelectedTranslateLang();
   const cacheKey = selectedLang ? getTranslationCacheKey(song, selectedLang) : "";
@@ -2511,6 +2546,36 @@ function syncFsActiveLyric(activeIdx, shouldScroll = true) {
   if (shouldScroll && activeNode && state.settings.autoScrollLyrics) {
     scrollChildIntoCenter($("fsLyricsScroll"), activeNode, !state.settings.lightweightMode);
   }
+  const liveEl = $("fsLiveLyricLine");
+  if (liveEl) {
+    liveEl.innerHTML = activeNode ? activeNode.innerHTML : "";
+    $("fsLiveLyricBox")?.classList.toggle("has-text", Boolean(activeNode && activeNode.textContent.trim()));
+  }
+}
+
+function applyPlayerStyle() {
+  const isVinyl = (state.settings.playerStyle || "classic") === "vinyl";
+  document.body.classList.toggle("player-vinyl", isVinyl);
+  const btn = $("npStyleToggleBtn");
+  const lbl = $("npStyleToggleLabel");
+  if (btn) btn.classList.toggle("active", isVinyl);
+  if (lbl) lbl.textContent = isVinyl ? "Klasický" : "Vinyl";
+  syncVinylSpinSpeed();
+}
+
+function syncVinylSpinSpeed() {
+  const rate = Math.max(0.45, Math.min(2.2, Number(audioEl.playbackRate) || 1));
+  document.documentElement.style.setProperty("--vinyl-spin-dur", `${(8 / rate).toFixed(2)}s`);
+  document.body.classList.toggle("is-playing", Boolean(state.playingId && !isAudioPaused()));
+}
+
+function applyFsStyle(styleVal = null) {
+  const allowed = ["lyrics", "vinyl", "poster", "zen"];
+  const next = allowed.includes(styleVal) ? styleVal : (allowed.includes(state.settings.fsStyle) ? state.settings.fsStyle : "lyrics");
+  state.settings.fsStyle = next;
+  const ov = $("fsLyricsOverlay");
+  if (ov) ov.dataset.fsStyle = next;
+  $("fsStyleTabs")?.querySelectorAll("[data-fs-style]").forEach((b) => b.classList.toggle("active", b.dataset.fsStyle === next));
 }
 
 function openFsLyrics() {
@@ -2519,6 +2584,11 @@ function openFsLyrics() {
   state.fsLyricsOpen = true;
   $("fsLyricsOverlay").classList.add("open");
   setAndroidKeepScreenOn(true);
+  applyFsStyle();
+  lastSeekPctStr = "";
+  lastSeekCurStr = "";
+  lastSeekTotStr = "";
+  updateSeekbarUI();
   renderFsLyrics(true);
   scheduleAutoTranslate(song);
   if (!isAudioPaused()) startAnimationLoop();
@@ -2528,6 +2598,7 @@ function closeFsLyrics() {
   state.fsLyricsOpen = false;
   $("fsLyricsOverlay").classList.remove("open");
   setAndroidKeepScreenOn(false);
+  releaseCanvas("fsVisualizerCanvas");
 }
 
 // ===================== PLAYBACK, SHUFFLE (100% FULL CYCLE + 80% CROSS-CYCLE COOLDOWN + PERSISTENT HISTORY), QUEUE, A-B LOOP =====================
@@ -2618,41 +2689,73 @@ function ensureCurrentInShuffleHistory() {
   }
 }
 
+function ensureShufflePreview(playable, count = 20) {
+  const n = playable.length;
+  if (n <= 1) { state.shufflePreview = []; return []; }
+  const qKey = getShuffleQueueKey();
+  const playableIds = new Set(playable.map((s) => s.id));
+  state.shufflePreview = (state.shufflePreview || []).filter((id) => playableIds.has(id) && id !== state.playingId);
+  const want = Math.min(count, n - 1);
+  if (state.shufflePreview.length >= want) return state.shufflePreview;
+
+  const bagPlayed = new Set((Array.isArray(state.shuffleBags[qKey]) ? state.shuffleBags[qKey] : []).filter((id) => playableIds.has(id)));
+  if (state.playingId && playableIds.has(state.playingId)) bagPlayed.add(state.playingId);
+  state.shufflePreview.forEach((id) => bagPlayed.add(id));
+
+  const noRepeatWindow = Math.min(n - 1, Math.max(1, Math.floor(n * 0.8)));
+  const recentOrder = [];
+  const startIdx = state.shuffleCursor >= 0 ? Math.min(state.shuffleCursor, state.shuffleHistory.length - 1) : state.shuffleHistory.length - 1;
+  for (let i = Math.max(0, startIdx - noRepeatWindow); i <= startIdx; i++) {
+    const sid = state.shuffleHistory[i];
+    if (sid && playableIds.has(sid)) recentOrder.push(sid);
+  }
+  if (state.playingId && playableIds.has(state.playingId) && recentOrder[recentOrder.length - 1] !== state.playingId) recentOrder.push(state.playingId);
+  state.shufflePreview.forEach((id) => recentOrder.push(id));
+
+  let safety = 0;
+  while (state.shufflePreview.length < want && safety++ < want * 4) {
+    let unplayed = playable.filter((s) => !bagPlayed.has(s.id));
+    if (!unplayed.length) {
+      bagPlayed.clear();
+      if (state.playingId) bagPlayed.add(state.playingId);
+      state.shufflePreview.forEach((id) => bagPlayed.add(id));
+      unplayed = playable.filter((s) => !bagPlayed.has(s.id));
+      if (!unplayed.length) break;
+    }
+    const recentSet = new Set(recentOrder.slice(-noRepeatWindow));
+    const prevSet = new Set(state.shufflePreview);
+    let cands = unplayed.filter((s) => !recentSet.has(s.id) && !prevSet.has(s.id));
+    if (!cands.length) cands = unplayed.filter((s) => !prevSet.has(s.id) && s.id !== state.playingId);
+    if (!cands.length) cands = playable.filter((s) => !prevSet.has(s.id) && s.id !== state.playingId);
+    if (!cands.length) break;
+    const pick = cands[randInt(cands.length)];
+    state.shufflePreview.push(pick.id);
+    bagPlayed.add(pick.id);
+    recentOrder.push(pick.id);
+  }
+  return state.shufflePreview;
+}
+
 function pickNextShuffleSong(playable) {
   const n = playable.length;
   if (n <= 1) return playable[0] || null;
   const qKey = getShuffleQueueKey();
   const playableIds = new Set(playable.map((s) => s.id));
-  const bagPlayed = new Set((Array.isArray(state.shuffleBags[qKey]) ? state.shuffleBags[qKey] : []).filter((id) => playableIds.has(id)));
-  if (state.playingId && playableIds.has(state.playingId)) bagPlayed.add(state.playingId);
-
-  let unplayed = playable.filter((s) => !bagPlayed.has(s.id));
-  if (!unplayed.length) {
-    // Full 100% cycle completed -> start a fresh cycle while still respecting 80% cross-cycle cooldown
-    bagPlayed.clear();
-    state.shuffleBags[qKey] = [];
-    unplayed = playable;
+  ensureShufflePreview(playable, 20);
+  let pickId = null;
+  while (state.shufflePreview.length) {
+    const cand = state.shufflePreview.shift();
+    if (cand && cand !== state.playingId && playableIds.has(cand)) { pickId = cand; break; }
   }
-
-  const noRepeatWindow = Math.min(n - 1, Math.max(1, Math.floor(n * 0.8)));
-  const recent = new Set();
-  if (state.playingId && playableIds.has(state.playingId)) recent.add(state.playingId);
-  const startIdx = state.shuffleCursor >= 0 ? Math.min(state.shuffleCursor, state.shuffleHistory.length - 1) : state.shuffleHistory.length - 1;
-  for (let i = startIdx; i >= 0 && recent.size < noRepeatWindow; i--) {
-    const sid = state.shuffleHistory[i];
-    if (playableIds.has(sid)) recent.add(sid);
-  }
-
-  let candidates = unplayed.filter((s) => !recent.has(s.id));
-  if (!candidates.length) candidates = unplayed.filter((s) => s.id !== state.playingId);
-  if (!candidates.length) candidates = playable.filter((s) => !recent.has(s.id));
-  if (!candidates.length) candidates = playable.filter((s) => s.id !== state.playingId);
-  const pool = candidates.length ? candidates : playable;
-  const pick = pool[randInt(pool.length)];
+  const pick = (pickId && getSongById(pickId)) || playable[randInt(n)];
   if (pick) {
-    bagPlayed.add(pick.id);
-    state.shuffleBags[qKey] = [...bagPlayed];
+    const bag = new Set((Array.isArray(state.shuffleBags[qKey]) ? state.shuffleBags[qKey] : []).filter((id) => playableIds.has(id)));
+    if (state.playingId && playableIds.has(state.playingId)) bag.add(state.playingId);
+    bag.add(pick.id);
+    if (bag.size >= n) state.shuffleBags[qKey] = [pick.id];
+    else state.shuffleBags[qKey] = [...bag];
     persistShuffleState();
+    ensureShufflePreview(playable, 20);
   }
   return pick;
 }
@@ -2661,7 +2764,9 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
   const song = getSongById(id);
   if (!song || !song.audioFile) { showToast("Tato písnička nemá audio soubor.", true); return; }
 
+  const prevPl = state.playQueuePlaylistId;
   if (queuePlaylistId !== undefined) state.playQueuePlaylistId = queuePlaylistId;
+  if (prevPl !== state.playQueuePlaylistId) state.shufflePreview = [];
   state.selectedId = id;
   triggerHaptic("light");
 
@@ -2705,6 +2810,7 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
     syncSongListPlayingStates();
     renderPlayer();
     renderNowPlaying();
+    if ($("queueSheet")?.classList.contains("open")) renderQueueSheet();
     if (state.fsLyricsOpen) renderFsLyrics(true);
     scheduleAutoTranslate(song);
   }
@@ -2807,8 +2913,100 @@ function enqueueUpNext(songId) {
 
 function renderQueuePill() {
   const n = state.upNextQueue.length;
-  $("queuePill").style.display = n > 0 ? "inline-flex" : "none";
-  $("queuePillCount").textContent = String(n);
+  const badge = $("queuePillCount");
+  if (badge) {
+    badge.style.display = n > 0 ? "inline-flex" : "none";
+    badge.textContent = String(n);
+  }
+  if ($("queueSheet")?.classList.contains("open")) renderQueueSheet();
+}
+
+function getUpcomingQueueSongs(limit = 20) {
+  const playable = getPlayableQueue();
+  if (!playable.length) return [];
+  if (state.shuffle && playable.length > 1) {
+    const out = [], seen = new Set();
+    if (state.playingId) seen.add(state.playingId);
+    if (state.shuffleCursor >= 0 && state.shuffleCursor < state.shuffleHistory.length - 1) {
+      for (let i = state.shuffleCursor + 1; i < state.shuffleHistory.length && out.length < limit; i++) {
+        const s = getSongById(state.shuffleHistory[i]);
+        if (s?.audioFile && !seen.has(s.id)) { seen.add(s.id); out.push(s); }
+      }
+    }
+    const previewIds = ensureShufflePreview(playable, limit);
+    for (const id of previewIds) {
+      if (out.length >= limit) break;
+      const s = getSongById(id);
+      if (s?.audioFile && !seen.has(s.id)) { seen.add(s.id); out.push(s); }
+    }
+    return out;
+  }
+  const idx = playable.findIndex((s) => s.id === state.playingId);
+  const start = idx >= 0 ? idx + 1 : 0;
+  const out = [];
+  for (let i = start; i < playable.length && out.length < limit; i++) out.push(playable[i]);
+  if (state.repeatMode === "all" && idx > 0) {
+    for (let i = 0; i < idx && out.length < limit; i++) out.push(playable[i]);
+  }
+  return out;
+}
+
+function renderQueueSheet() {
+  const pl = state.playQueuePlaylistId ? state.playlists.find((p) => p.id === state.playQueuePlaylistId) : null;
+  const srcName = pl ? pl.name : "Všechny písničky";
+  const bits = [srcName, state.shuffle ? "Shuffle" : null, state.repeatMode === "one" ? "Opakovat 1" : state.repeatMode === "all" ? "Opakovat vše" : null].filter(Boolean);
+  $("queueSheetSource").textContent = bits.join(" • ");
+
+  const cur = getSongById(state.playingId);
+  const isPlaying = Boolean(cur && !isAudioPaused());
+  $("queueSheetNow").innerHTML = cur ? `
+    <div class="queue-now-card">
+      <div class="queue-now-cover">${renderCoverHtml(cur, 18)}</div>
+      <div class="queue-meta">
+        <div class="queue-title ellipsis">${escapeHtml(cur.title)}</div>
+        <div class="queue-artist ellipsis">${escapeHtml(cur.artist || "Neznámý interpret")}</div>
+      </div>
+      <div class="queue-eq-bars ${isPlaying ? "active" : ""}"><span></span><span></span><span></span></div>
+    </div>` : `<div class="queue-empty-hint">Momentálně nic nehraje.</div>`;
+
+  state.upNextQueue = state.upNextQueue.filter((id) => Boolean(getSongById(id)?.audioFile));
+  const upN = state.upNextQueue.length;
+  $("queueSheetUpNextCount").textContent = String(upN);
+  $("queueSheetClearBtn").style.display = upN > 0 ? "inline-flex" : "none";
+  $("queueSheetUpNextList").innerHTML = upN ? state.upNextQueue.map((id, idx) => {
+    const s = getSongById(id);
+    return `<div class="queue-item" data-qs-up-idx="${idx}">
+      <div class="queue-cover">${renderCoverHtml(s, 16)}</div>
+      <div class="queue-meta"><div class="queue-title ellipsis">${escapeHtml(s.title)}</div><div class="queue-artist ellipsis">${escapeHtml(s.artist || "Neznámý interpret")}</div></div>
+      <div class="queue-item-actions">
+        ${idx > 0 ? `<button type="button" class="queue-mini-btn" data-qs-move="-1" data-qs-idx="${idx}" title="Nahoru">${ICONS.chevUp(14)}</button>` : ""}
+        ${idx < upN - 1 ? `<button type="button" class="queue-mini-btn" data-qs-move="1" data-qs-idx="${idx}" title="Dolů">${ICONS.chevDown(14)}</button>` : ""}
+        <button type="button" class="queue-mini-btn danger" data-qs-remove="${idx}" title="Odebrat">${ICONS.close(14)}</button>
+      </div>
+    </div>`;
+  }).join("") : `<div class="queue-empty-hint">Zatím nic nepřidáno. Přes menu <strong>⋮</strong> u skladby zvol <strong>Přehrát jako další</strong>.</div>`;
+
+  $("queueSheetUpcomingTitle").textContent = state.shuffle ? `Náhodně dál (${srcName})` : `Následuje z: ${srcName}`;
+  $("queueSheetReshuffleBtn").style.display = state.shuffle ? "inline-flex" : "none";
+  const upcoming = getUpcomingQueueSongs(20);
+  $("queueSheetUpcomingList").innerHTML = upcoming.length ? upcoming.map((s, idx) => `
+    <div class="queue-item" data-qs-upcoming-id="${s.id}">
+      <span class="queue-idx">${idx + 1}</span>
+      <div class="queue-cover">${renderCoverHtml(s, 16)}</div>
+      <div class="queue-meta"><div class="queue-title ellipsis">${escapeHtml(s.title)}</div><div class="queue-artist ellipsis">${escapeHtml(s.artist || "Neznámý interpret")}</div></div>
+      <div class="queue-item-actions">
+        <button type="button" class="queue-mini-btn" data-qs-enqueue="${s.id}" title="Přehrát jako další">${ICONS.plus(15)}</button>
+      </div>
+    </div>`).join("") : `<div class="queue-empty-hint">Konec seznamu. Zapni <strong>Opakování</strong> nebo <strong>Shuffle</strong>.</div>`;
+}
+
+function openQueueSheet() {
+  renderQueueSheet();
+  triggerHaptic("light");
+  $("queueSheet").classList.add("open");
+}
+function closeQueueSheet() {
+  $("queueSheet").classList.remove("open");
 }
 
 function renderUpNextList() {
@@ -2884,20 +3082,30 @@ function enforceAbLoop() {
 }
 
 // ===================== PROGRESS BAR & SCRUBBER =====================
+let lastSeekPctStr = "";
+let lastSeekCurStr = "";
+let lastSeekTotStr = "";
 function setSeekProgress(pct) {
   const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
-  const sb = $("seekBar");
-  const fs = $("fsSeekBar");
-  if (sb) {
-    sb.value = clamped;
-    sb.style.setProperty("--seek-pct", `${clamped}%`);
+  const pStr = `${clamped.toFixed(1)}%`;
+  if (pStr === lastSeekPctStr) return;
+  lastSeekPctStr = pStr;
+  if (state.npOpen) {
+    const sb = $("seekBar");
+    if (sb) {
+      sb.value = clamped;
+      sb.style.setProperty("--seek-pct", pStr);
+    }
   }
-  if (fs) {
-    fs.value = clamped;
-    fs.style.setProperty("--seek-pct", `${clamped}%`);
+  if (state.fsLyricsOpen) {
+    const fs = $("fsSeekBar");
+    if (fs) {
+      fs.value = clamped;
+      fs.style.setProperty("--seek-pct", pStr);
+    }
   }
   const mf = $("miniProgressFill");
-  if (mf) mf.style.width = `${clamped}%`;
+  if (mf) mf.style.width = pStr;
 }
 
 function updateSeekbarUI() {
@@ -2911,18 +3119,31 @@ function updateSeekbarUI() {
   const cur = formatTime(curSec);
   const tot = formatTime(dur);
   setSeekProgress(pct);
-  $("currentTime").textContent = cur;
-  $("totalTime").textContent = tot;
-  if (state.fsLyricsOpen) {
-    $("fsCurTime").textContent = cur;
-    $("fsTotalTime").textContent = tot;
+  if (state.npOpen) {
+    if (cur !== lastSeekCurStr) {
+      $("currentTime").textContent = cur;
+    }
+    if (tot !== lastSeekTotStr) {
+      $("totalTime").textContent = tot;
+    }
   }
+  if (state.fsLyricsOpen) {
+    if (cur !== lastSeekCurStr) {
+      $("fsCurTime").textContent = cur;
+    }
+    if (tot !== lastSeekTotStr) {
+      $("fsTotalTime").textContent = tot;
+    }
+  }
+  lastSeekCurStr = cur;
+  lastSeekTotStr = tot;
 }
 
 // ===================== RENDER PLAYER & NOW PLAYING =====================
 function renderPlayer() {
   const song = getSongById(state.playingId);
   const playing = Boolean(song && !isAudioPaused());
+  document.body.classList.toggle("is-playing", playing);
 
   $("miniPlayer").style.display = song ? "block" : "none";
   if (song) {
@@ -2979,9 +3200,10 @@ function renderNowPlaying() {
   if (state.npOpen && state.npTab === "fx") renderUpNextList();
 }
 
-// ===================== WEB AUDIO: POWER-EFFICIENT LAZY GRAPH (REVERB ON-DEMAND, ZERO BG FFT) =====================
+// ===================== WEB AUDIO: POWER-EFFICIENT LAZY GRAPH (REVERB & 8D AUDIO ON-DEMAND, ZERO BG FFT) =====================
 let audioCtx = null, sourceNode = null, dryGain = null, wetGain = null, convolverNode = null, analyserNode = null, freqData = null;
-let graphHasConvolver = false, graphHasAnalyser = false, suspendCtxTimer = null;
+let pannerNode = null, lfoOsc = null, lfoGain = null;
+let graphHasConvolver = false, graphHasAnalyser = false, graphHas8D = false, suspendCtxTimer = null;
 
 function buildReverbImpulse(ctx, seconds = 2.0, decay = 2.5) {
   const len = Math.floor(ctx.sampleRate * seconds);
@@ -2994,19 +3216,23 @@ function buildReverbImpulse(ctx, seconds = 2.0, decay = 2.5) {
 }
 
 function needsAudioGraphNow() {
-  if (Number(state.reverbPercent) > 0) return true;
+  if (Number(state.reverbPercent) > 0 || state.audio8D) return true;
   if (state.isBackground || document.hidden || state.settings.lightweightMode) return false;
   return (state.settings.visualizerMode || "background") !== "off";
 }
 
 function updateAudioGraphRouting() {
   if (!audioCtx || !sourceNode) return;
-  const wantReverb = Number(state.reverbPercent) > 0;
+  const want8D = Boolean(state.audio8D) && typeof audioCtx.createStereoPanner === "function";
+  const wantReverb = Number(state.reverbPercent) > 0 || want8D;
   const wantAnalyser = !state.isBackground && !document.hidden && !state.settings.lightweightMode && (state.settings.visualizerMode || "background") !== "off";
 
   if (wantReverb && !convolverNode) {
     convolverNode = audioCtx.createConvolver();
     convolverNode.buffer = buildReverbImpulse(audioCtx, 2.0, 2.5);
+  }
+  if (want8D && !pannerNode) {
+    pannerNode = audioCtx.createStereoPanner();
   }
   if (wantAnalyser && !analyserNode) {
     analyserNode = audioCtx.createAnalyser();
@@ -3015,28 +3241,49 @@ function updateAudioGraphRouting() {
     freqData = new Uint8Array(analyserNode.frequencyBinCount);
   }
 
-  if (wantReverb === graphHasConvolver && wantAnalyser === graphHasAnalyser) return;
+  if (wantReverb === graphHasConvolver && wantAnalyser === graphHasAnalyser && want8D === graphHas8D) return;
   try { sourceNode.disconnect(); } catch {}
   try { dryGain.disconnect(); } catch {}
   try { wetGain.disconnect(); } catch {}
   if (convolverNode) { try { convolverNode.disconnect(); } catch {} }
+  if (pannerNode) { try { pannerNode.disconnect(); } catch {} }
   if (analyserNode) { try { analyserNode.disconnect(); } catch {} }
 
-  const outNode = wantAnalyser ? analyserNode : audioCtx.destination;
+  const finalOut = wantAnalyser ? analyserNode : audioCtx.destination;
   if (wantAnalyser) analyserNode.connect(audioCtx.destination);
+  const stageOut = want8D ? pannerNode : finalOut;
+  if (want8D) {
+    pannerNode.connect(finalOut);
+    if (!lfoOsc) {
+      lfoOsc = audioCtx.createOscillator();
+      lfoGain = audioCtx.createGain();
+      lfoOsc.type = "sine";
+      lfoOsc.frequency.value = 0.13;
+      lfoGain.gain.value = 0.88;
+      lfoOsc.connect(lfoGain);
+      lfoGain.connect(pannerNode.pan);
+      lfoOsc.start();
+    }
+  } else if (lfoOsc) {
+    try { lfoOsc.stop(); } catch {}
+    try { lfoOsc.disconnect(); } catch {}
+    try { lfoGain.disconnect(); } catch {}
+    lfoOsc = null; lfoGain = null;
+    if (pannerNode) pannerNode.pan.setValueAtTime(0, audioCtx.currentTime);
+  }
 
   if (wantReverb) {
     sourceNode.connect(dryGain);
-    dryGain.connect(outNode);
+    dryGain.connect(stageOut);
     sourceNode.connect(convolverNode);
     convolverNode.connect(wetGain);
-    wetGain.connect(outNode);
+    wetGain.connect(stageOut);
   } else {
-    // Bypass ConvolverNode completely when Reverb == 0% (eliminates continuous stereo FFT CPU drain!)
-    sourceNode.connect(outNode);
+    sourceNode.connect(stageOut);
   }
   graphHasConvolver = wantReverb;
   graphHasAnalyser = wantAnalyser;
+  graphHas8D = want8D;
 }
 
 function ensureAudioGraph(forceCreate = false) {
@@ -3086,6 +3333,10 @@ function syncFxControlsOnly() {
   $("reverbValue").textContent = `${pct}%`;
   $("fsReverbBar").value = pct;
   $("fsReverbVal").textContent = `${pct}%`;
+  const t8d = $("audio8dToggle");
+  if (t8d) t8d.checked = Boolean(state.audio8D);
+  const f8d = $("fsAudio8dBtn");
+  if (f8d) f8d.classList.toggle("active", Boolean(state.audio8D));
   updateQuickFxBadge();
 }
 
@@ -3102,11 +3353,13 @@ function applyPitchRate() {
   audioEl.webkitPreservesPitch = false;
   audioEl.playbackRate = Math.pow(2, st / 12);
   syncFxControlsOnly();
+  if (typeof syncVinylSpinSpeed === "function") syncVinylSpinSpeed();
 }
 
 function applyReverb() {
   const pct = Math.max(0, Math.min(100, Number(state.reverbPercent) || 0));
   state.reverbPercent = pct;
+  const effPct = state.audio8D ? Math.max(pct, 18) : pct;
   if (USE_NATIVE_AUDIO) {
     try { window.AndroidApp.nativeSetReverb(pct); } catch {}
     syncFxControlsOnly();
@@ -3114,17 +3367,26 @@ function applyReverb() {
   }
   syncFxControlsOnly();
   updateAudioGraphRouting();
-  if (dryGain && wetGain && audioCtx && pct > 0) {
-    const wet = (pct / 100) * 0.85;
+  if (dryGain && wetGain && audioCtx && effPct > 0) {
+    const wet = (effPct / 100) * 0.85;
     dryGain.gain.setTargetAtTime(Math.max(0.25, 1 - wet * 0.55), audioCtx.currentTime, 0.02);
     wetGain.gain.setTargetAtTime(wet, audioCtx.currentTime, 0.02);
   }
+}
+
+function setAudio8D(enabled) {
+  state.audio8D = Boolean(enabled);
+  if (state.audio8D && !USE_NATIVE_AUDIO) ensureAudioGraph(true);
+  applyReverb();
+  if (state.settings.rememberAudioFx) { state.settings.lastAudio8D = state.audio8D; saveSettings(); }
+  showToast(state.audio8D ? "8D Audio zapnuto (nejlepší se sluchátky)" : "8D Audio vypnuto");
 }
 
 function updateQuickFxBadge() {
   const parts = [];
   if (state.pitchSemitones !== 0) parts.push(`${state.pitchSemitones > 0 ? "+" : ""}${state.pitchSemitones}st`);
   if (state.reverbPercent > 0) parts.push(`Rev ${state.reverbPercent}%`);
+  if (state.audio8D) parts.push("8D");
   $("npQuickFxLabel").textContent = parts.length ? parts.join(" • ") : "FX";
   $("npQuickFxBtn").classList.toggle("active", parts.length > 0);
 }
@@ -3165,17 +3427,23 @@ let lastVizDrawTs = 0;
 let cachedAccentRgb1 = "139, 92, 246";
 let cachedAccentRgb2 = "6, 182, 212";
 const vizGradCache = new Map();
+const vizWaveGradCache = new Map();
+const vizCtxCache = new Map();
+const vizSizeCache = new Map();
+window.addEventListener("resize", () => { vizSizeCache.clear(); }, { passive: true });
 
 function releaseCanvas(id) {
   const c = $(id);
   if (c) { c.width = 0; c.height = 0; }
   vizGradCache.delete(id);
+  vizWaveGradCache.delete(id);
+  vizSizeCache.delete(id);
 }
 
 function clearVisualizers() {
   ["bgVisualizerCanvas", "npVisualizerCanvas", "fsVisualizerCanvas"].forEach((id) => {
     const c = $(id);
-    if (c && c.width > 0) c.getContext("2d").clearRect(0, 0, c.width, c.height);
+    if (c && c.width > 0) (vizCtxCache.get(id) || c.getContext("2d")).clearRect(0, 0, c.width, c.height);
   });
 }
 
@@ -3187,7 +3455,7 @@ function getAudioEnergyLevel() {
   return Math.max(0.08, Math.min(1, sum / (count * 255) * 1.45));
 }
 
-function drawWavesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
+function drawWavesLayer(id, ctx, w, h, rgb1, rgb2, alpha, nowTs) {
   const t = (nowTs || performance.now()) * 0.0016;
   const energy = getAudioEnergyLevel();
   const layers = [
@@ -3195,11 +3463,23 @@ function drawWavesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
     { amp: h * (0.038 + energy * 0.065), freq: 2.3, speed: -1.35, baseY: h * 0.80, color: rgb2, a: alpha * 0.85 },
     { amp: h * (0.028 + energy * 0.055), freq: 3.1, speed: 1.75, baseY: h * 0.87, color: rgb1, a: alpha * 0.7 },
   ];
-  const steps = 32;
-  for (const ly of layers) {
-    const grad = ctx.createLinearGradient(0, ly.baseY - ly.amp, 0, h);
-    grad.addColorStop(0, `rgba(${ly.color}, ${ly.a})`);
-    grad.addColorStop(1, `rgba(${ly.color}, 0.02)`);
+  const wgKey = `${h}|${rgb1}|${rgb2}|${alpha.toFixed(2)}`;
+  let wGrads = vizWaveGradCache.get(id);
+  if (!wGrads || wGrads.key !== wgKey) {
+    wGrads = {
+      key: wgKey,
+      list: layers.map((ly) => {
+        const g = ctx.createLinearGradient(0, ly.baseY - h * 0.12, 0, h);
+        g.addColorStop(0, `rgba(${ly.color}, ${ly.a})`);
+        g.addColorStop(1, `rgba(${ly.color}, 0.02)`);
+        return g;
+      }),
+    };
+    vizWaveGradCache.set(id, wGrads);
+  }
+  const steps = 28;
+  for (let li = 0; li < layers.length; li++) {
+    const ly = layers[li];
     ctx.beginPath();
     ctx.moveTo(0, h);
     for (let s = 0; s <= steps; s++) {
@@ -3218,7 +3498,7 @@ function drawWavesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
     }
     ctx.lineTo(w, h);
     ctx.closePath();
-    ctx.fillStyle = grad;
+    ctx.fillStyle = wGrads.list[li];
     ctx.fill();
   }
 }
@@ -3248,10 +3528,16 @@ function drawGlowLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
 function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25, nowTs = 0) {
   const c = $(id);
   if (!c) return;
-  const w = c.clientWidth, h = c.clientHeight;
+  let sz = vizSizeCache.get(id);
+  if (!sz || sz.w <= 0 || sz.h <= 0) {
+    sz = { w: c.clientWidth, h: c.clientHeight };
+    if (sz.w > 0 && sz.h > 0) vizSizeCache.set(id, sz);
+  }
+  const { w, h } = sz;
   if (!w || !h) return;
-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; vizGradCache.delete(id); }
-  const ctx = c.getContext("2d");
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; vizGradCache.delete(id); vizWaveGradCache.delete(id); }
+  let ctx = vizCtxCache.get(id);
+  if (!ctx) { ctx = c.getContext("2d"); vizCtxCache.set(id, ctx); }
   ctx.clearRect(0, 0, w, h);
 
   const style = state.settings.visualizerStyle || "waves";
@@ -3260,7 +3546,7 @@ function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25, nowTs = 0) {
     return;
   }
   if (style === "waves" || style === "both") {
-    drawWavesLayer(ctx, w, h, rgb1, rgb2, style === "both" ? alpha * 0.72 : alpha, nowTs);
+    drawWavesLayer(id, ctx, w, h, rgb1, rgb2, style === "both" ? alpha * 0.72 : alpha, nowTs);
     if (style === "waves") return;
   }
 
@@ -4696,8 +4982,11 @@ function applyInitialSettings() {
 
   state.pitchSemitones = s.rememberAudioFx ? Number(s.lastPitch || 0) : 0;
   state.reverbPercent = s.rememberAudioFx ? Number(s.lastReverb || 0) : 0;
+  state.audio8D = s.rememberAudioFx ? Boolean(s.lastAudio8D) : false;
   applyPitchRate();
   applyReverb();
+  applyPlayerStyle();
+  applyFsStyle();
 
   state.shuffle = s.rememberPlaybackModes ? Boolean(s.lastShuffle) : false;
   state.repeatMode = s.rememberPlaybackModes && ["off", "all", "one"].includes(s.lastRepeat) ? s.lastRepeat : "off";
@@ -4961,6 +5250,8 @@ on("mainMenuList", "click", (e) => {
   if (act === "sync-pc") openSyncSheet();
   if (act === "smart-playlist") openSmartPlaylistSheet(null);
   if (act === "stats") openStatsSheet();
+  if (act === "tournament") window.pulseFun?.openTournament();
+  if (act === "quiz") window.pulseFun?.openQuiz();
   if (act === "toggle-view") toggleLibraryViewMode();
   if (act === "shuffle-all") shuffleAllSongs();
   if (act === "patch-notes") openPatchNotes();
@@ -5418,7 +5709,67 @@ on("npMoreBtn", "click", () => { const id = state.playingId || state.selectedId;
 on("npAddPlBtn", "click", () => { const id = state.playingId || state.selectedId; if (id) openAddToPlaylistModal(id); });
 on("npTabs", "click", (e) => { const b = e.target.closest("[data-np-tab]"); if (b) { triggerHaptic("light"); setNpTab(b.dataset.npTab); } });
 on("npQuickFxBtn", "click", () => setNpTab("fx"));
-on("queuePill", "click", () => setNpTab("fx"));
+on("queuePill", "click", openQueueSheet);
+on("openFullQueueBtn", "click", openQueueSheet);
+on("closeQueueSheetBtn", "click", closeQueueSheet);
+on("queueSheet", "click", (e) => { if (e.target === $("queueSheet")) closeQueueSheet(); });
+on("queueSheetClearBtn", "click", () => {
+  state.upNextQueue = [];
+  triggerHaptic("light");
+  renderQueuePill();
+  renderUpNextList();
+  showToast("Fronta vyčištěna");
+});
+on("queueSheetReshuffleBtn", "click", () => {
+  state.shufflePreview = [];
+  triggerHaptic("light");
+  renderQueueSheet();
+  showToast("Nadcházející pořadí přemícháno");
+});
+on("queueSheetBody", "click", (e) => {
+  const mv = e.target.closest("[data-qs-move]");
+  if (mv) {
+    e.stopPropagation();
+    const idx = Number(mv.dataset.qsIdx), to = idx + Number(mv.dataset.qsMove);
+    if (to >= 0 && to < state.upNextQueue.length) {
+      const [it] = state.upNextQueue.splice(idx, 1);
+      state.upNextQueue.splice(to, 0, it);
+      triggerHaptic("light");
+      renderQueuePill();
+      renderUpNextList();
+    }
+    return;
+  }
+  const rm = e.target.closest("[data-qs-remove]");
+  if (rm) {
+    e.stopPropagation();
+    state.upNextQueue.splice(Number(rm.dataset.qsRemove), 1);
+    triggerHaptic("light");
+    renderQueuePill();
+    renderUpNextList();
+    return;
+  }
+  const enq = e.target.closest("[data-qs-enqueue]");
+  if (enq) { e.stopPropagation(); enqueueUpNext(enq.dataset.qsEnqueue); return; }
+  const upEl = e.target.closest("[data-qs-up-idx]");
+  if (upEl) {
+    const idx = Number(upEl.dataset.qsUpIdx);
+    const id = state.upNextQueue[idx];
+    if (id) {
+      state.upNextQueue.splice(0, idx + 1);
+      renderQueuePill();
+      renderUpNextList();
+      togglePlaySong(id);
+    }
+    return;
+  }
+  const upc = e.target.closest("[data-qs-upcoming-id]");
+  if (upc) {
+    const id = upc.dataset.qsUpcomingId;
+    if (state.shuffle) state.shufflePreview = state.shufflePreview.filter((x) => x !== id);
+    togglePlaySong(id);
+  }
+});
 ["openFsLyricsBtn", "npFsLyricsBtn2"].forEach((id) => on(id, "click", openFsLyrics));
 on("exitFsLyricsBtn", "click", closeFsLyrics);
 
@@ -5438,6 +5789,7 @@ on("exitFsLyricsBtn", "click", closeFsLyrics);
 ["nextBtn", "fsNextBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); playAdjacent(1); }));
 on("shuffleBtn", "click", () => {
   state.shuffle = !state.shuffle;
+  state.shufflePreview = [];
   triggerHaptic("light");
   if (USE_NATIVE_AUDIO) {
     try { window.AndroidApp.nativeSetShuffle(state.shuffle); } catch {}
@@ -5446,6 +5798,7 @@ on("shuffleBtn", "click", () => {
   }
   if (state.settings.rememberPlaybackModes) { state.settings.lastShuffle = state.shuffle; saveSettings(true); }
   renderPlayer();
+  if ($("queueSheet")?.classList.contains("open")) renderQueueSheet();
   showToast(state.shuffle ? "Shuffle zapnut (100 % cyklus bez opakování)" : "Shuffle vypnut");
 });
 on("repeatBtn", "click", () => {
@@ -5457,6 +5810,7 @@ on("repeatBtn", "click", () => {
   }
   if (state.settings.rememberPlaybackModes) { state.settings.lastRepeat = state.repeatMode; saveSettings(true); }
   renderPlayer();
+  if ($("queueSheet")?.classList.contains("open")) renderQueueSheet();
   showToast({ off: "Opakování vypnuto", all: "Opakování seznamu", one: "Opakování 1 písničky" }[state.repeatMode]);
 });
 ["abLoopBtn", "abLoopBtnFx"].forEach((id) => on(id, "click", handleAbLoopClick));
@@ -5481,6 +5835,22 @@ on("repeatBtn", "click", () => {
 ["pitchResetBtn", "fsPitchResetBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); setPitch(0); }));
 ["reverbBar", "fsReverbBar"].forEach((id) => on(id, "input", (e) => setReverb(e.target.value)));
 ["reverbResetBtn", "fsReverbResetBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); setReverb(0); }));
+on("audio8dToggle", "change", (e) => { triggerHaptic("light"); setAudio8D(e.target.checked); });
+on("fsAudio8dBtn", "click", () => { triggerHaptic("light"); setAudio8D(!state.audio8D); });
+on("npStyleToggleBtn", "click", () => {
+  triggerHaptic("light");
+  state.settings.playerStyle = state.settings.playerStyle === "vinyl" ? "classic" : "vinyl";
+  applyPlayerStyle();
+  saveSettings(true);
+  showToast(state.settings.playerStyle === "vinyl" ? "Vinyl režim zapnut" : "Klasický přehrávač");
+});
+on("fsStyleTabs", "click", (e) => {
+  const btn = e.target.closest("[data-fs-style]");
+  if (!btn) return;
+  triggerHaptic("light");
+  applyFsStyle(btn.dataset.fsStyle);
+  saveSettings(true);
+});
 ["volumeBar", "fsVolumeBar"].forEach((id) => on(id, "input", (e) => {
   const v = Math.max(0, Math.min(1, Number(e.target.value)));
   if (USE_NATIVE_AUDIO) {

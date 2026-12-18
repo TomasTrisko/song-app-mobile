@@ -207,6 +207,20 @@
             </div>
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
           </button>
+          <button type="button" class="setting-row setting-row-btn" id="openTournamentBtn">
+            <div class="setting-info">
+              <div class="setting-title">Turnaj písniček (1v1 pavouk)</div>
+              <div class="setting-desc">Vyber si celou knihovnu nebo část a proklikej se až k TOP 1 šampionovi.</div>
+            </div>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          </button>
+          <button type="button" class="setting-row setting-row-btn" id="openQuizBtn">
+            <div class="setting-info">
+              <div class="setting-title">Hudební kvíz (Poznej písničku)</div>
+              <div class="setting-desc">Hádej vlastní skladby podle ukázky, rozmazaného coveru nebo lyrics.</div>
+            </div>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+          </button>
           <button type="button" class="setting-row setting-row-btn" id="openPatchNotesBtn">
             <div class="setting-info">
               <div class="setting-title">Patch Notes (Changelog)</div>
@@ -552,7 +566,23 @@
       <!-- NP TAB 1: PLAYER -->
       <div class="np-panel active" id="npTabPlayer">
         <div class="np-cover-stage" id="npCoverStage">
-          <div class="np-cover-box" id="npCoverBox"></div>
+          <div class="np-vinyl-wrapper">
+            <div class="np-vinyl-disc">
+              <div class="vinyl-grooves"></div>
+              <div class="vinyl-sheen"></div>
+              <div class="np-cover-box" id="npCoverBox"></div>
+              <div class="vinyl-spindle"></div>
+            </div>
+            <div class="vinyl-tonearm np-vinyl-arm">
+              <div class="vinyl-arm-pivot"></div>
+              <div class="vinyl-arm-rod"></div>
+              <div class="vinyl-arm-head"></div>
+            </div>
+          </div>
+          <button type="button" class="np-style-toggle" id="npStyleToggleBtn" title="Přepnout Klasický / Vinyl gramofon">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="3"/></svg>
+            <span id="npStyleToggleLabel">Vinyl</span>
+          </button>
         </div>
 
         <div class="np-track-row">
@@ -621,9 +651,10 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
             <span>Lyrics</span>
           </button>
-          <button type="button" class="quick-pill" id="queuePill" style="display:none;">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
-            <span id="queuePillCount">0</span>
+          <button type="button" class="quick-pill" id="queuePill">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="15" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line><polygon points="18 15 22 18 18 21 18 15" fill="currentColor" stroke="none"></polygon></svg>
+            <span>Fronta</span>
+            <span class="queue-pill-badge" id="queuePillCount" style="display:none;">0</span>
           </button>
         </div>
       </div>
@@ -639,6 +670,10 @@
           <button type="button" class="btn btn-secondary btn-xs" id="syncLyricsBtn">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
             <span id="syncLyricsBtnText">Sync</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-xs" id="openLyricCardBtn" title="Vytvořit PNG kartu s citátem z lyrics">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><path d="M7 9h6"></path><path d="M7 13h10"></path><path d="M7 17h4"></path></svg>
+            <span>Karta</span>
           </button>
           <button type="button" class="btn btn-secondary btn-xs" id="shareLyricsBtn" title="Kopírovat nebo sdílet lyrics">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
@@ -705,6 +740,16 @@
 
         <div class="fx-card">
           <div class="fx-card-head">
+            <div>
+              <span>8D Audio (Prostorový pohyb)</span>
+              <div class="fx-sub" style="margin-top:2px;">Zvuk plynule obíhá kolem hlavy — nejlepší se sluchátky.</div>
+            </div>
+            <label class="switch"><input type="checkbox" id="audio8dToggle" /><span class="switch-slider"></span></label>
+          </div>
+        </div>
+
+        <div class="fx-card">
+          <div class="fx-card-head">
             <span>Hlasitost</span>
             <div class="fx-head-right">
               <span class="fx-val" id="volumeLabel">40%</span>
@@ -725,7 +770,10 @@
         <div class="fx-card">
           <div class="fx-card-head">
             <span>Fronta (Přehrát jako další)</span>
-            <button type="button" class="btn btn-secondary btn-xs" id="clearQueueBtn">Vyčistit</button>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-secondary btn-xs" id="openFullQueueBtn">Celá fronta</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="clearQueueBtn">Vyčistit</button>
+            </div>
           </div>
           <div id="upNextList" class="upnext-list"></div>
         </div>
@@ -746,7 +794,10 @@
           <div class="fs-artist ellipsis" id="fsArtist"></div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+        <button type="button" class="fs-back-btn" id="fsLyricCardBtn" title="Karta s citátem z lyrics (PNG)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><path d="M7 9h6"></path><path d="M7 13h10"></path><path d="M7 17h4"></path></svg>
+        </button>
         <button type="button" class="fs-back-btn" id="fsShareLyricsBtn" title="Sdílet / kopírovat řádek">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
         </button>
@@ -754,6 +805,45 @@
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
           <span>Zpět</span>
         </button>
+      </div>
+    </div>
+
+    <div class="fs-style-tabs-wrap">
+      <div class="fs-style-tabs" id="fsStyleTabs">
+        <button type="button" class="fs-style-tab active" data-fs-style="lyrics">Lyrics</button>
+        <button type="button" class="fs-style-tab" data-fs-style="vinyl">Vinyl</button>
+        <button type="button" class="fs-style-tab" data-fs-style="poster">Plakát</button>
+        <button type="button" class="fs-style-tab" data-fs-style="zen">Zen</button>
+      </div>
+    </div>
+
+    <div class="fs-stage-view" id="fsStageView">
+      <div class="fs-vinyl-stage">
+        <div class="vinyl-turntable fs-turntable">
+          <div class="vinyl-disc">
+            <div class="vinyl-grooves"></div>
+            <div class="vinyl-sheen"></div>
+            <div class="vinyl-label" id="fsVinylCover"></div>
+            <div class="vinyl-spindle"></div>
+          </div>
+          <div class="vinyl-tonearm">
+            <div class="vinyl-arm-pivot"></div>
+            <div class="vinyl-arm-rod"></div>
+            <div class="vinyl-arm-head"></div>
+          </div>
+        </div>
+      </div>
+      <div class="fs-poster-stage">
+        <div class="fs-poster-cover-glow"></div>
+        <div class="fs-poster-cover" id="fsPosterCover"></div>
+      </div>
+      <div class="fs-stage-meta">
+        <div class="fs-stage-title ellipsis" id="fsPosterTitle">Nic nehraje</div>
+        <div class="fs-stage-artist ellipsis" id="fsPosterArtist"></div>
+        <div class="fs-stage-badges" id="fsPosterMeta"></div>
+      </div>
+      <div class="fs-live-lyric" id="fsLiveLyricBox">
+        <div class="fs-live-lyric-line" id="fsLiveLyricLine"></div>
       </div>
     </div>
 
@@ -794,6 +884,7 @@
           <span id="fsReverbResetBtn">Reverb <strong id="fsReverbVal">0%</strong></span>
           <input type="range" id="fsReverbBar" min="0" max="100" step="5" value="0" />
         </div>
+        <button type="button" class="audio-8d-btn fs-8d-btn" id="fsAudio8dBtn" title="8D Audio"><span>8D</span></button>
       </div>
     </div>
   </div>
@@ -836,6 +927,14 @@
         <button type="button" class="action-item" data-menu="stats">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
           <span>Statistiky poslechu</span>
+        </button>
+        <button type="button" class="action-item" data-menu="tournament">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"></path><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"></path><path d="M4 22h16"></path><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22"></path><path d="M14 14.66V17c0 .55-.47.98.97 1.21C16.15 18.75 17 20.24 17 22"></path><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"></path></svg>
+          <span>Turnaj písniček (1v1 pavouk)</span>
+        </button>
+        <button type="button" class="action-item" data-menu="quiz">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+          <span>Hudební kvíz (Poznej písničku)</span>
         </button>
         <button type="button" class="action-item" data-menu="patch-notes">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line></svg>
@@ -1076,6 +1175,42 @@
     </div>
   </div>
 
+  <!-- SLIDE SHEET: FULL QUEUE MANAGER ("FRONTA") -->
+  <div class="sheet-overlay" id="queueSheet" style="z-index: 162;">
+    <div class="sheet sheet-tall">
+      <div class="sheet-handle"><span></span></div>
+      <div class="sheet-head">
+        <div style="min-width:0;">
+          <h2>Fronta přehrávání</h2>
+          <div class="setting-desc ellipsis" id="queueSheetSource" style="margin-top:2px;">Všechny písničky</div>
+        </div>
+        <button type="button" class="icon-pill icon-pill-sm" id="closeQueueSheetBtn" title="Zavřít">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+      <div class="sheet-body" id="queueSheetBody" style="gap:16px;">
+        <div class="queue-sec">
+          <div class="queue-sec-head"><span class="queue-sec-label">Právě hraje</span></div>
+          <div id="queueSheetNow"></div>
+        </div>
+        <div class="queue-sec">
+          <div class="queue-sec-head">
+            <span class="queue-sec-label">Další ve frontě <span class="queue-sec-count" id="queueSheetUpNextCount">0</span></span>
+            <button type="button" class="btn btn-secondary btn-xs" id="queueSheetClearBtn" style="display:none;">Vyčistit</button>
+          </div>
+          <div id="queueSheetUpNextList" class="queue-list"></div>
+        </div>
+        <div class="queue-sec">
+          <div class="queue-sec-head">
+            <span class="queue-sec-label" id="queueSheetUpcomingTitle">Následuje</span>
+            <button type="button" class="btn btn-secondary btn-xs" id="queueSheetReshuffleBtn" style="display:none;">Přemíchat</button>
+          </div>
+          <div id="queueSheetUpcomingList" class="queue-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- SLIDE SHEET: COPY / SHARE LYRIC LINE -->
   <div class="sheet-overlay" id="lyricActionSheet" style="z-index: 168;">
     <div class="sheet">
@@ -1203,7 +1338,7 @@
 
         <div class="form-field">
           <div class="lyrics-field-head">
-            <span>Lyrics (text nebo LRC)</span>
+            <span>Lyrics</span>
             <div style="display:flex; gap:6px;">
               <button type="button" class="btn btn-secondary btn-xs" id="modalFindLyricsBtn">Najít</button>
               <label class="btn btn-secondary btn-xs" style="cursor:pointer;">
@@ -1338,5 +1473,6 @@
   <div class="toast" id="toast"></div>
   <audio id="audioPlayer" crossorigin="anonymous" preload="metadata"></audio>
   <script src="/script.js"></script>
+  <script src="/fun.js"></script>
 </body>
 </html>

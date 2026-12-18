@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -367,6 +368,16 @@ class MainActivity : AppCompatActivity() {
         pushBackgroundModeToWeb(true)
         if (!isAudioPlaying) {
             scheduleWebViewSleepIfIdle()
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            sharedServer?.trimMemory()
+            if (!isActivityVisible && !isAudioPlaying && ::webView.isInitialized) {
+                try { webView.clearCache(false) } catch (_: Exception) {}
+            }
         }
     }
 

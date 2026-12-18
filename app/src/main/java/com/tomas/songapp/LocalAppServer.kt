@@ -26,7 +26,15 @@ import java.util.zip.GZIPInputStream
 
 class LocalAppServer(private val appContext: Context) {
 
+    private data class CachedJsonText(val lastModified: Long, val length: Long, val text: String)
+
     private val webAssetCache = ConcurrentHashMap<String, ByteArray>()
+    private val jsonTextCache = ConcurrentHashMap<String, CachedJsonText>()
+
+    fun trimMemory() {
+        jsonTextCache.clear()
+        webAssetCache.clear()
+    }
 
     private val dataDir = File(appContext.filesDir, "data")
     private val stagingRoot = File(dataDir, "_staging")
@@ -314,6 +322,9 @@ class LocalAppServer(private val appContext: Context) {
                 val req = readRequest(inp) ?: return
 
                 routeRequest(req, out)
+                if (req.method != "GET" && req.method != "HEAD" && req.method != "OPTIONS") {
+                    synchronized(jsonLock) { jsonTextCache.clear() }
+                }
                 out.flush()
             } catch (_: Exception) {
             }
@@ -328,7 +339,7 @@ class LocalAppServer(private val appContext: Context) {
         if (m == "GET" && (p == "/" || p == "/index.html")) {
             sendAsset(out, req, "web/index.html", "text/html; charset=utf-8"); return
         }
-        if (m == "GET" && p in setOf("/style.css", "/script.js", "/icon.svg")) {
+        if (m == "GET" && p in setOf("/style.css", "/script.js", "/fun.js", "/icon.svg")) {
             val name = p.removePrefix("/")
             sendAsset(out, req, "web/$name", mimeFor(name)); return
         }
@@ -390,9 +401,7 @@ class LocalAppServer(private val appContext: Context) {
 
         // Listening stats
         if (m == "GET" && p == "/api/stats") {
-            val raw = synchronized(jsonLock) {
-                if (statsJsonFile.exists()) statsJsonFile.readText(StandardCharsets.UTF_8).ifBlank { "{}" } else "{}"
-            }
+            val raw = synchronized(jsonLock) { readJsonTextCached(statsJsonFile, "{}") }
             sendJson(out, 200, raw); return
         }
         if (m == "PUT" && p == "/api/stats") {
@@ -411,7 +420,7 @@ class LocalAppServer(private val appContext: Context) {
 
         // Songs
         if (m == "GET" && p == "/api/songs") {
-            val raw = synchronized(jsonLock) { songsJsonFile.readText(StandardCharsets.UTF_8).ifBlank { "[]" } }
+            val raw = synchronized(jsonLock) { readJsonTextCached(songsJsonFile, "[]") }
             sendJson(out, 200, raw); return
         }
         if (m == "POST" && p == "/api/songs") {
@@ -587,9 +596,38 @@ class LocalAppServer(private val appContext: Context) {
             return
         }
 
+        if (m == "POST" && p == "/api/export-image") {
+            val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
+            val rawName = body.optString("filename", "pulse-card.png").replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().ifBlank { "pulse-card.png" }
+            val fileName = if (rawName.lowercase().endsWith(".png")) rawName else "$rawName.png"
+            val b64 = body.optString("dataUrl", "").substringAfter("base64,", "")
+            if (b64.isBlank()) { sendError(out, 400, "Chybí data obrázku"); return }
+            val imgBytes = try { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) } catch (_: Exception) { ByteArray(0) }
+            if (imgBytes.isEmpty()) { sendError(out, 400, "Neplatný obrázek"); return }
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val cv = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, "image/png")
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/Pulse")
+                    }
+                    val uri = appContext.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                        ?: throw IOException("Nelze vytvořit soubor ve Stažených")
+                    appContext.contentResolver.openOutputStream(uri)?.use { it.write(imgBytes) }
+                } else {
+                    val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Pulse").apply { mkdirs() }
+                    File(dir, fileName).writeBytes(imgBytes)
+                }
+                sendJson(out, 200, JSONObject().put("ok", true).put("filename", fileName).put("folder", "Stažené/Pulse").toString())
+            } catch (e: Exception) {
+                sendError(out, 500, "Uložení selhalo: ${e.message}")
+            }
+            return
+        }
+
         // Playlists
         if (m == "GET" && p == "/api/playlists") {
-            val raw = synchronized(jsonLock) { playlistsJsonFile.readText(StandardCharsets.UTF_8).ifBlank { "[]" } }
+            val raw = synchronized(jsonLock) { readJsonTextCached(playlistsJsonFile, "[]") }
             sendJson(out, 200, raw); return
         }
         if (m == "POST" && p == "/api/playlists") {
@@ -2107,8 +2145,22 @@ class LocalAppServer(private val appContext: Context) {
 
     private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
+    private fun readJsonTextCached(file: File, defaultJson: String): String {
+        if (!file.exists()) return defaultJson
+        val lm = file.lastModified()
+        val len = file.length()
+        val key = file.absolutePath
+        val cached = jsonTextCache[key]
+        if (cached != null && cached.lastModified == lm && cached.length == len) {
+            return cached.text
+        }
+        val text = file.readText(StandardCharsets.UTF_8).ifBlank { defaultJson }
+        jsonTextCache[key] = CachedJsonText(lm, len, text)
+        return text
+    }
+
     private fun readJsonArray(file: File): JSONArray {
-        val raw = if (file.exists()) file.readText(StandardCharsets.UTF_8).trim() else "[]"
+        val raw = readJsonTextCached(file, "[]").trim()
         return if (raw.startsWith("[")) JSONArray(raw) else JSONArray()
     }
 
@@ -2184,7 +2236,15 @@ class LocalAppServer(private val appContext: Context) {
 
     private fun sendFileWithRange(out: OutputStream, req: HttpRequest, file: File, mime: String) {
         val total = file.length()
+        val etag = "\"${total}-${file.lastModified()}\""
         val rawRange = parseRange(req.headers["range"], total)
+        if (rawRange == null && req.headers["if-none-match"]?.trim() == etag) {
+            val cc = if (mime.startsWith("image/")) "public, max-age=31536000, immutable" else "no-cache"
+            val h304 = "HTTP/1.1 304 Not Modified\r\nETag: $etag\r\nCache-Control: $cc\r\nConnection: close\r\n\r\n"
+            out.write(h304.toByteArray(StandardCharsets.US_ASCII))
+            out.flush()
+            return
+        }
         val start = rawRange?.first ?: 0L
         var end = rawRange?.second ?: (total - 1)
         if (rawRange != null && (mime.startsWith("audio/") || mime.startsWith("video/"))) {
@@ -2197,6 +2257,7 @@ class LocalAppServer(private val appContext: Context) {
         sb.append("Content-Type: $mime\r\n")
         sb.append("Accept-Ranges: bytes\r\n")
         sb.append("Content-Length: $len\r\n")
+        sb.append("ETag: $etag\r\n")
         if (mime.startsWith("image/")) {
             sb.append("Cache-Control: public, max-age=31536000, immutable\r\n")
         }
@@ -2223,9 +2284,17 @@ class LocalAppServer(private val appContext: Context) {
                 val bytes = webAssetCache.getOrPut(assetPath) {
                     appContext.assets.open(assetPath).use { it.readBytes() }
                 }
+                val etag = "\"web-${BuildConfig.VERSION_CODE}-${assetPath.hashCode()}-${bytes.size}\""
+                if (req.headers["if-none-match"]?.trim() == etag) {
+                    val h304 = "HTTP/1.1 304 Not Modified\r\nETag: $etag\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+                    out.write(h304.toByteArray(StandardCharsets.US_ASCII))
+                    out.flush()
+                    return
+                }
                 val header = "HTTP/1.1 200 OK\r\n" +
                     "Content-Type: $mime\r\n" +
                     "Content-Length: ${bytes.size}\r\n" +
+                    "ETag: $etag\r\n" +
                     "Cache-Control: no-cache\r\n" +
                     "Connection: close\r\n\r\n"
                 out.write(header.toByteArray(StandardCharsets.US_ASCII))
