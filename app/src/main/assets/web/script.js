@@ -87,7 +87,11 @@ const SELECT_OPTIONS = {
     { value: "both", label: "Obojí", sub: "Pozadí, přehrávač i Fullscreen Lyrics" },
   ],
   visualizerStyle: [
+    { value: "horizon", label: "Rovné vlny (Horizont)", sub: "Čisté vodorovné symetrické vlny bez náklonu" },
     { value: "waves", label: "Plynulé vlny", sub: "Vícevrstvé plynulé vlny reagující na hudbu" },
+    { value: "mirror", label: "Zrcadlový EQ", sub: "Symetrické zaoblené sloupce od rovné osy" },
+    { value: "rings", label: "Pulzující kruhy", sub: "Soustředné světelné prstence šířící se ze středu" },
+    { value: "particles", label: "Plovoucí částice", sub: "Jemné zářící bokeh body pulzující do rytmu" },
     { value: "bars", label: "Sloupce (EQ)", sub: "Klasický frekvenční ekvalizér" },
     { value: "both", label: "Vlny + Sloupce", sub: "Kombinace vln a EQ sloupců" },
     { value: "glow", label: "Jemná záře", sub: "Pulzující barevná aura na pozadí" },
@@ -345,9 +349,9 @@ function formatLrcTime(sec) {
 function renderCoverHtml(song, iconSize = 26) {
   if (state.settings.lightweightMode) return "";
   if (song && song.coverFile) {
-    return `<img src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || "")}" alt="" loading="lazy" decoding="async" />`;
+    return `<img class="cover-img" src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || song.id || "")}" alt="" decoding="async" />`;
   }
-  return `<div style="width:100%;height:100%;background:${gradientFor(song?.id)};display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,0.78);">${ICONS.music(iconSize)}</div>`;
+  return `<div class="cover-placeholder" style="width:100%;height:100%;background:${gradientFor(song?.id)};display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,0.78);">${ICONS.music(iconSize)}</div>`;
 }
 
 function getSongById(id) {
@@ -1373,10 +1377,23 @@ function closeConfirmSheet() {
 
 // ===================== NAVIGATION, SEARCH DRAWER & MENU =====================
 function switchTab(tabName) {
+  const order = ["Library", "Playlists", "Settings"];
+  const prevIdx = order.indexOf(state.activeTab);
+  const nextIdx = order.indexOf(tabName);
+  const dirClass = prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx
+    ? (nextIdx > prevIdx ? "swipe-in-right" : "swipe-in-left")
+    : "";
   state.activeTab = tabName;
-  ["Library", "Playlists", "Settings"].forEach((t) => {
+  order.forEach((t) => {
     const el = $(`view${t}`);
-    if (el) el.classList.toggle("active", t === tabName);
+    if (!el) return;
+    el.classList.remove("swipe-in-right", "swipe-in-left");
+    const isAct = t === tabName;
+    el.classList.toggle("active", isAct);
+    if (isAct && dirClass && !state.settings.lightweightMode) {
+      void el.offsetWidth;
+      el.classList.add(dirClass);
+    }
   });
   $("bottomNav").querySelectorAll(".nav-tab").forEach((b) => {
     b.classList.toggle("active", b.dataset.tab === tabName);
@@ -1421,6 +1438,7 @@ function openNowPlaying(tab = null) {
   sheet.classList.remove("dragging");
   sheet.style.transform = "";
   sheet.style.opacity = "";
+  sheet.style.borderRadius = "";
   sheet.classList.add("open");
   renderNowPlaying();
   lastSeekPctStr = "";
@@ -1436,17 +1454,34 @@ function closeNowPlaying() {
   sheet.classList.remove("dragging");
   sheet.style.transform = "";
   sheet.style.opacity = "";
+  sheet.style.borderRadius = "";
   sheet.classList.remove("open");
   releaseCanvas("npVisualizerCanvas");
   if (!isAudioPaused()) startAnimationLoop();
 }
 
 function setNpTab(tab) {
+  const order = ["player", "lyrics", "fx"];
+  const prevIdx = order.indexOf(state.npTab);
+  const nextIdx = order.indexOf(tab);
+  const dirClass = prevIdx >= 0 && nextIdx >= 0 && prevIdx !== nextIdx
+    ? (nextIdx > prevIdx ? "swipe-in-right" : "swipe-in-left")
+    : "";
   state.npTab = tab;
   $("npTabs").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.npTab === tab));
-  $("npTabPlayer").classList.toggle("active", tab === "player");
-  $("npTabLyrics").classList.toggle("active", tab === "lyrics");
-  $("npTabFx").classList.toggle("active", tab === "fx");
+  [["player", "npTabPlayer"], ["lyrics", "npTabLyrics"], ["fx", "npTabFx"]].forEach(([k, id]) => {
+    const el = $(id);
+    if (!el) return;
+    el.classList.remove("swipe-in-right", "swipe-in-left", "dragging");
+    el.style.transform = "";
+    el.style.opacity = "";
+    const isAct = k === tab;
+    el.classList.toggle("active", isAct);
+    if (isAct && dirClass && !state.settings.lightweightMode) {
+      void el.offsetWidth;
+      el.classList.add(dirClass);
+    }
+  });
   if (tab === "lyrics") {
     const song = getSongById(state.playingId || state.selectedId);
     if (song) {
@@ -1927,7 +1962,7 @@ function renderPlaylists() {
       return `
         <div class="playlist-card" data-open-pl="${escapeHtml(pl.id)}">
           <div class="playlist-thumb" style="background:${gradientFor(pl.id)};color:rgba(255,255,255,0.85);">
-            ${firstCover && !state.settings.lightweightMode ? `<img src="${escapeHtml(firstCover.coverFile)}" alt="" loading="lazy" decoding="async" />` : (isSmart ? ICONS.sparkle(22) : ICONS.music(22))}
+            ${firstCover && !state.settings.lightweightMode ? `<img class="cover-img" src="${escapeHtml(firstCover.coverFile)}?v=${encodeURIComponent(firstCover._ts || firstCover.id || "")}" alt="" decoding="async" />` : (isSmart ? ICONS.sparkle(22) : ICONS.music(22))}
           </div>
           <div class="playlist-meta">
             <div class="playlist-name ellipsis">${escapeHtml(pl.name)}${isSmart ? `<span class="smart-pl-badge">SMART</span>` : ""}</div>
@@ -2504,6 +2539,12 @@ function renderFsLyrics(force = false) {
   const cacheKey = selectedLang ? getTranslationCacheKey(song, selectedLang) : "";
   const cachedLines = cacheKey ? state.translationCache[cacheKey] : null;
   const showTr = Boolean(cachedLines && state.activeTranslationLang === selectedLang && state.translationMode !== "original");
+  const fsTrBtn = $("fsTranslateBtn"), fsTrLbl = $("fsTranslateLabel");
+  if (fsTrBtn) {
+    fsTrBtn.classList.toggle("active", showTr);
+    fsTrBtn.disabled = !song.lyrics?.trim();
+  }
+  if (fsTrLbl && !fsTrBtn?.dataset.loading) fsTrLbl.textContent = showTr ? "Originál" : "Přeložit";
 
   const key = `${song.id}::${song.lyrics || ""}::${showTr ? `${selectedLang}:${state.translationMode}` : "orig"}`;
   if (force || fsRenderedKey !== key) {
@@ -2539,8 +2580,10 @@ function syncFsActiveLyric(activeIdx, shouldScroll = true) {
   let activeNode = null;
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
-    const isAct = Number(n.dataset.fsIdx) === activeIdx;
+    const li = Number(n.dataset.fsIdx);
+    const isAct = li === activeIdx;
     n.classList.toggle("active", isAct);
+    n.classList.toggle("past", activeIdx >= 0 && li < activeIdx);
     if (isAct) activeNode = n;
   }
   if (shouldScroll && activeNode && state.settings.autoScrollLyrics) {
@@ -2584,6 +2627,7 @@ function openFsLyrics() {
   state.fsLyricsOpen = true;
   $("fsLyricsOverlay").classList.add("open");
   setAndroidKeepScreenOn(true);
+  vizSizeCache.delete("fsVisualizerCanvas");
   applyFsStyle();
   lastSeekPctStr = "";
   lastSeekCurStr = "";
@@ -3525,15 +3569,218 @@ function drawGlowLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
   ctx.fillRect(0, 0, w, h);
 }
 
+let vizSmoothEnergy = 0.22;
+const vizSmoothBins = new Float32Array(64);
+
+function updateSmoothedAudioMobile(nowTs) {
+  const rawE = getAudioEnergyLevel();
+  vizSmoothEnergy = vizSmoothEnergy * 0.82 + rawE * 0.18;
+  const t = (nowTs || performance.now()) * 0.0024;
+  if (freqData && !USE_NATIVE_AUDIO) {
+    const n = Math.min(vizSmoothBins.length, freqData.length);
+    for (let i = 0; i < n; i++) {
+      vizSmoothBins[i] = vizSmoothBins[i] * 0.76 + (freqData[i] / 255) * 0.24;
+    }
+  } else {
+    for (let i = 0; i < 40; i++) {
+      const target = Math.max(0.08, 0.38 + 0.3 * Math.sin(t * 1.8 - i * 0.35) + 0.16 * Math.cos(t * 2.9 + i * 0.2));
+      vizSmoothBins[i] = vizSmoothBins[i] * 0.78 + target * 0.22;
+    }
+  }
+}
+
+function drawSmoothCurveMobile(ctx, pts) {
+  if (pts.length < 2) return;
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+    const my = (pts[i].y + pts[i + 1].y) * 0.5;
+    ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last.x, last.y);
+}
+
+function drawHorizonLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs) {
+  updateSmoothedAudioMobile(nowTs);
+  const t = (nowTs || performance.now()) * 0.0018;
+  const e = vizSmoothEnergy;
+  const layers = [
+    { baseY: h * (isFs ? 0.68 : 0.72), amp: h * (0.024 + e * 0.05), cycles: 3, speed: 1.0, color: rgb1, fillA: Math.min(0.42, alpha * 1.2), strokeA: Math.min(0.85, alpha * 2.1), lw: 2.0 },
+    { baseY: h * (isFs ? 0.76 : 0.80), amp: h * (0.02 + e * 0.044), cycles: 5, speed: -1.25, color: rgb2, fillA: Math.min(0.36, alpha * 1.0), strokeA: Math.min(0.75, alpha * 1.85), lw: 1.7 },
+    { baseY: h * (isFs ? 0.84 : 0.87), amp: h * (0.016 + e * 0.034), cycles: 7, speed: 1.55, color: rgb1, fillA: Math.min(0.32, alpha * 0.85), strokeA: Math.min(0.65, alpha * 1.55), lw: 1.3 },
+  ];
+  const steps = 36;
+  for (let li = 0; li < layers.length; li++) {
+    const ly = layers[li];
+    const pts = [];
+    for (let s = 0; s <= steps; s++) {
+      const nx = s / steps, x = nx * w;
+      const bi = Math.min(31, Math.floor(Math.abs(nx - 0.5) * 2 * 26));
+      const spec = vizSmoothBins[bi] || 0;
+      const wave = Math.sin(nx * Math.PI * 2 * ly.cycles + t * ly.speed) * 0.62
+        + Math.sin(nx * Math.PI * 2 * (ly.cycles * 0.5) - t * ly.speed * 0.75) * 0.38;
+      const y = ly.baseY + wave * ly.amp * (0.55 + spec * 0.95) - spec * ly.amp * 0.45;
+      pts.push({ x, y });
+    }
+    const g = ctx.createLinearGradient(0, ly.baseY - ly.amp * 1.6, 0, h);
+    g.addColorStop(0, `rgba(${ly.color}, ${ly.fillA.toFixed(3)})`);
+    g.addColorStop(1, `rgba(${ly.color}, 0.01)`);
+
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    ctx.lineTo(pts[0].x, pts[0].y);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const mx = (pts[i].x + pts[i + 1].x) * 0.5;
+      const my = (pts[i].y + pts[i + 1].y) * 0.5;
+      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    }
+    ctx.lineTo(w, pts[pts.length - 1].y);
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fillStyle = g;
+    ctx.fill();
+
+    ctx.beginPath();
+    drawSmoothCurveMobile(ctx, pts);
+    ctx.strokeStyle = `rgba(${ly.color}, ${ly.strokeA.toFixed(3)})`;
+    ctx.lineWidth = ly.lw;
+    ctx.stroke();
+  }
+}
+
+function drawMirrorEqLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs) {
+  updateSmoothedAudioMobile(nowTs);
+  const halfBars = 18;
+  const midX = w * 0.5;
+  const midY = h * (isFs ? 0.74 : 0.78);
+  const halfSpan = w * 0.48;
+  const step = halfSpan / halfBars;
+  const barW = Math.max(3, step * 0.54);
+  const maxHalfH = h * (isFs ? 0.19 : 0.15);
+
+  const glow = ctx.createRadialGradient(midX, midY, 8, midX, midY, w * 0.48);
+  glow.addColorStop(0, `rgba(${rgb1}, ${(alpha * (0.35 + vizSmoothEnergy * 0.5)).toFixed(3)})`);
+  glow.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, midY - maxHalfH * 1.4, w, maxHalfH * 2.8);
+
+  ctx.fillStyle = `rgba(${rgb2}, ${(alpha * 0.55).toFixed(3)})`;
+  ctx.fillRect(w * 0.02, midY - 0.75, w * 0.96, 1.5);
+
+  const grad = ctx.createLinearGradient(0, midY - maxHalfH, 0, midY + maxHalfH);
+  grad.addColorStop(0, `rgba(${rgb2}, ${Math.min(0.88, alpha * 2.0).toFixed(3)})`);
+  grad.addColorStop(0.5, `rgba(${rgb1}, ${Math.min(0.95, alpha * 2.3).toFixed(3)})`);
+  grad.addColorStop(1, `rgba(${rgb2}, ${Math.min(0.75, alpha * 1.6).toFixed(3)})`);
+  ctx.fillStyle = grad;
+
+  for (let i = 0; i < halfBars; i++) {
+    const bi = Math.min(36, Math.floor((i / halfBars) * 32));
+    const v = vizSmoothBins[bi] || 0;
+    const bh = Math.max(3, Math.pow(v, 1.08) * maxHalfH);
+    const dx = i * step + (step - barW) * 0.5;
+    const r = Math.min(barW * 0.5, bh);
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(midX + dx, midY - bh, barW, bh * 2, r);
+    else ctx.rect(midX + dx, midY - bh, barW, bh * 2);
+    ctx.fill();
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(midX - dx - barW, midY - bh, barW, bh * 2, r);
+    else ctx.rect(midX - dx - barW, midY - bh, barW, bh * 2);
+    ctx.fill();
+  }
+}
+
+function drawRingsLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
+  updateSmoothedAudioMobile(nowTs);
+  const t = (nowTs || performance.now()) * 0.00028;
+  const e = vizSmoothEnergy;
+  const cx = w * 0.5, cy = h * 0.5;
+  const maxR = Math.hypot(w, h) * 0.62;
+
+  const coreR = Math.min(w, h) * (0.3 + e * 0.18);
+  const core = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+  core.addColorStop(0, `rgba(${rgb1}, ${(Math.min(0.42, alpha * (0.65 + e * 0.9))).toFixed(3)})`);
+  core.addColorStop(1, `rgba(${rgb1}, 0)`);
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, w, h);
+
+  const count = 4;
+  for (let i = 0; i < count; i++) {
+    const phase = (t + i / count) % 1;
+    const r = Math.max(12, (0.06 + phase * 0.94) * maxR);
+    const bandW = Math.max(22, maxR * 0.085);
+    const fade = Math.sin(phase * Math.PI);
+    const rgb = i % 2 === 0 ? rgb1 : rgb2;
+    const ringAlpha = fade * Math.min(0.5, alpha * (0.75 + e * 1.1));
+
+    const rg = ctx.createRadialGradient(cx, cy, Math.max(0, r - bandW), cx, cy, r + bandW);
+    rg.addColorStop(0, `rgba(${rgb}, 0)`);
+    rg.addColorStop(0.5, `rgba(${rgb}, ${ringAlpha.toFixed(3)})`);
+    rg.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r + bandW, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawParticlesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
+  updateSmoothedAudioMobile(nowTs);
+  const t = (nowTs || performance.now()) * 0.00022;
+  const e = vizSmoothEnergy;
+
+  for (let i = 0; i < 8; i++) {
+    const s1 = ((Math.sin((i + 1) * 19.19) * 43758.5) % 1 + 1) % 1;
+    const s2 = ((Math.cos((i + 1) * 37.73) * 24634.6) % 1 + 1) % 1;
+    const spd = 0.22 + (i % 4) * 0.1;
+    const py = ((s2 - t * spd) % 1.2 + 1.2) % 1.2 - 0.1;
+    const px = s1 + Math.sin(t * 2.0 + i * 1.4) * 0.06;
+    const rad = Math.min(w, h) * (0.11 + (i % 4) * 0.045) * (0.88 + e * 0.35);
+    const rgb = i % 2 === 0 ? rgb1 : rgb2;
+    const oa = Math.min(0.42, alpha * (0.55 + e * 0.8));
+    const cx = px * w, cy = py * h;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
+    g.addColorStop(0, `rgba(${rgb}, ${oa.toFixed(3)})`);
+    g.addColorStop(0.55, `rgba(${rgb}, ${(oa * 0.35).toFixed(3)})`);
+    g.addColorStop(1, `rgba(${rgb}, 0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  for (let i = 0; i < 20; i++) {
+    const s1 = ((Math.sin((i + 11) * 12.9898) * 43758.5453) % 1 + 1) % 1;
+    const s2 = ((Math.cos((i + 11) * 78.233) * 24634.6345) % 1 + 1) % 1;
+    const spd = 0.45 + (i % 5) * 0.18;
+    const py = ((s2 - t * spd) % 1.06 + 1.06) % 1.06 - 0.03;
+    const px = s1 + Math.sin(t * 3.1 + i) * 0.025;
+    const r = (1.6 + (i % 3) * 1.1) * (0.85 + e * 0.5);
+    const rgb = i % 3 === 0 ? "255, 255, 255" : (i % 2 === 0 ? rgb1 : rgb2);
+    const ma = Math.min(0.75, alpha * (0.8 + e * 1.1));
+    ctx.fillStyle = `rgba(${rgb}, ${ma.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(px * w, py * h, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25, nowTs = 0) {
   const c = $(id);
   if (!c) return;
-  let sz = vizSizeCache.get(id);
-  if (!sz || sz.w <= 0 || sz.h <= 0) {
-    sz = { w: c.clientWidth, h: c.clientHeight };
-    if (sz.w > 0 && sz.h > 0) vizSizeCache.set(id, sz);
+  let w, h;
+  if (id === "fsVisualizerCanvas") {
+    w = Math.max(1, window.innerWidth);
+    h = Math.max(1, window.innerHeight);
+  } else {
+    let sz = vizSizeCache.get(id);
+    if (!sz || sz.w <= 0 || sz.h <= 0) {
+      sz = { w: c.clientWidth, h: c.clientHeight };
+      if (sz.w > 0 && sz.h > 0) vizSizeCache.set(id, sz);
+    }
+    w = sz.w; h = sz.h;
   }
-  const { w, h } = sz;
   if (!w || !h) return;
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; vizGradCache.delete(id); vizWaveGradCache.delete(id); }
   let ctx = vizCtxCache.get(id);
@@ -3541,6 +3788,11 @@ function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25, nowTs = 0) {
   ctx.clearRect(0, 0, w, h);
 
   const style = state.settings.visualizerStyle || "waves";
+  const isFs = id === "fsVisualizerCanvas";
+  if (style === "horizon") { drawHorizonLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs); return; }
+  if (style === "mirror") { drawMirrorEqLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs); return; }
+  if (style === "rings") { drawRingsLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs); return; }
+  if (style === "particles") { drawParticlesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs); return; }
   if (style === "glow") {
     drawGlowLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs);
     return;
@@ -5116,40 +5368,80 @@ async function loadAppData() {
   setTimeout(dismissLaunchSplash, 140);
 }
 
-// ===================== SMOOTH TOUCH SWIPE GESTURES =====================
-// Mini-player horizontal swipe -> next / prev track
+// ===================== SMOOTH INTERACTIVE TOUCH SWIPE GESTURES =====================
+// 1. Mini-player horizontal interactive swipe -> tracks finger smoothly, switches next / prev track
 (function attachMiniPlayerSwipe() {
   const el = $("miniPlayer");
-  let sx = 0, sy = 0;
+  let sx = 0, sy = 0, curDx = 0, locked = null;
   el.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) { locked = "ignore"; return; }
     sx = e.touches[0].clientX;
     sy = e.touches[0].clientY;
+    curDx = 0;
+    locked = null;
   }, { passive: true });
-  el.addEventListener("touchend", (e) => {
-    const dx = e.changedTouches[0].clientX - sx;
-    const dy = e.changedTouches[0].clientY - sy;
-    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-      if (dx < 0) playAdjacent(1); else playAdjacent(-1);
+  el.addEventListener("touchmove", (e) => {
+    if (locked === "ignore" || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - sx;
+    const dy = e.touches[0].clientY - sy;
+    if (locked === null) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.25) {
+        locked = "h";
+        el.classList.add("dragging");
+      } else {
+        locked = "ignore";
+        return;
+      }
+    }
+    if (locked === "h") {
+      curDx = Math.max(-120, Math.min(120, dx * 0.72));
+      el.style.transform = `translateX(calc(-50% + ${curDx}px))`;
+      el.style.opacity = String(Math.max(0.58, 1 - Math.abs(curDx) / 220));
     }
   }, { passive: true });
+  const resetMini = () => {
+    el.classList.remove("dragging");
+    el.style.transform = "";
+    el.style.opacity = "";
+    locked = null;
+    curDx = 0;
+  };
+  el.addEventListener("touchend", () => {
+    if (locked === "h" && Math.abs(curDx) > 46) {
+      const dir = curDx < 0 ? 1 : -1;
+      el.classList.remove("dragging");
+      el.style.transform = `translateX(calc(-50% + ${dir < 0 ? 52 : -52}px))`;
+      el.style.opacity = "0.4";
+      triggerHaptic("light");
+      playAdjacent(dir);
+      setTimeout(() => { el.style.transform = ""; el.style.opacity = ""; }, 130);
+      locked = null; curDx = 0;
+      return;
+    }
+    resetMini();
+  }, { passive: true });
+  el.addEventListener("touchcancel", resetMini, { passive: true });
 })();
 
-// Now Playing interactive gestures:
-// - Swipe down -> smoothly drag & minimize back to main library
-// - Swipe right-to-left -> switch Player -> Lyrics -> FX
-// - Swipe left-to-right -> switch FX -> Lyrics -> Player
+// 2. Now Playing interactive gestures (vertical scale-drag minimize + horizontal live panel swipe)
 (function attachNowPlayingGestures() {
   const sheet = $("nowPlayingSheet");
   const tabOrder = ["player", "lyrics", "fx"];
+  const panelIds = { player: "npTabPlayer", lyrics: "npTabLyrics", fx: "npTabFx" };
   let startX = 0, startY = 0, startTs = 0;
-  let mode = null; // null | "ignore" | "vertical" | "horizontal"
-  let currentDy = 0;
+  let mode = null;
+  let currentDy = 0, currentDx = 0;
 
   function canDragDownFrom(target) {
     if (target.closest('input[type="range"], button, select, textarea')) return false;
     const scrollBox = target.closest(".lyrics-scroll, .np-fx-panel");
     if (scrollBox && scrollBox.scrollTop > 2) return false;
     return true;
+  }
+
+  function activePanelEl() {
+    return $(panelIds[state.npTab]);
   }
 
   sheet.addEventListener("touchstart", (e) => {
@@ -5159,6 +5451,7 @@ async function loadAppData() {
     startY = e.touches[0].clientY;
     startTs = performance.now();
     currentDy = 0;
+    currentDx = 0;
     mode = null;
   }, { passive: true });
 
@@ -5172,8 +5465,9 @@ async function loadAppData() {
       if (dy > 0 && Math.abs(dy) > Math.abs(dx) * 1.15 && canDragDownFrom(e.target)) {
         mode = "vertical";
         sheet.classList.add("dragging");
-      } else if (Math.abs(dx) > Math.abs(dy) * 1.25) {
+      } else if (Math.abs(dx) > Math.abs(dy) * 1.2) {
         mode = "horizontal";
+        activePanelEl()?.classList.add("dragging");
       } else {
         mode = "ignore";
         return;
@@ -5182,33 +5476,64 @@ async function loadAppData() {
 
     if (mode === "vertical") {
       currentDy = Math.max(0, dy);
-      sheet.style.transform = `translateY(${currentDy}px)`;
-      const fade = Math.max(0.45, 1 - currentDy / 540);
-      sheet.style.opacity = String(fade);
+      const prog = Math.min(1, currentDy / 420);
+      const scale = 1 - prog * 0.045;
+      sheet.style.transform = `translateY(${currentDy}px) scale(${scale.toFixed(4)})`;
+      sheet.style.borderRadius = `${Math.round(prog * 28)}px`;
+      sheet.style.opacity = String(Math.max(0.42, 1 - prog * 0.55));
+    } else if (mode === "horizontal") {
+      const curIdx = tabOrder.indexOf(state.npTab);
+      const atEdge = (dx > 0 && curIdx === 0) || (dx < 0 && curIdx === tabOrder.length - 1);
+      currentDx = atEdge ? dx * 0.18 : Math.max(-135, Math.min(135, dx * 0.52));
+      const panel = activePanelEl();
+      if (panel) {
+        panel.style.transform = `translateX(${currentDx}px)`;
+        panel.style.opacity = String(Math.max(0.55, 1 - Math.abs(currentDx) / 280));
+      }
     }
   }, { passive: true });
 
+  function resetAll() {
+    sheet.classList.remove("dragging");
+    sheet.style.transform = "";
+    sheet.style.opacity = "";
+    sheet.style.borderRadius = "";
+    const panel = activePanelEl();
+    if (panel) {
+      panel.classList.remove("dragging");
+      panel.style.transform = "";
+      panel.style.opacity = "";
+    }
+    mode = null;
+    currentDy = 0;
+    currentDx = 0;
+  }
+
   function finishGesture(e) {
+    const dt = Math.max(1, performance.now() - startTs);
     if (mode === "vertical") {
-      const dt = Math.max(1, performance.now() - startTs);
       const velocity = currentDy / dt;
       sheet.classList.remove("dragging");
-      if (currentDy > 110 || (currentDy > 48 && velocity > 0.55)) {
+      if (currentDy > 105 || (currentDy > 44 && velocity > 0.5)) {
         triggerHaptic("light");
         closeNowPlaying();
       } else {
         sheet.style.transform = "";
         sheet.style.opacity = "";
+        sheet.style.borderRadius = "";
       }
     } else if (mode === "horizontal" && e.changedTouches && e.changedTouches[0]) {
-      const dx = e.changedTouches[0].clientX - startX;
-      const dy = e.changedTouches[0].clientY - startY;
-      if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.3) {
+      const rawDx = e.changedTouches[0].clientX - startX;
+      const rawDy = e.changedTouches[0].clientY - startY;
+      const velocity = Math.abs(rawDx) / dt;
+      const panel = activePanelEl();
+      if (panel) { panel.classList.remove("dragging"); panel.style.transform = ""; panel.style.opacity = ""; }
+      if ((Math.abs(rawDx) > 52 || (Math.abs(rawDx) > 28 && velocity > 0.45)) && Math.abs(rawDx) > Math.abs(rawDy) * 1.2) {
         const curIdx = tabOrder.indexOf(state.npTab);
-        if (dx < 0 && curIdx < tabOrder.length - 1) {
+        if (rawDx < 0 && curIdx < tabOrder.length - 1) {
           triggerHaptic("light");
           setNpTab(tabOrder[curIdx + 1]);
-        } else if (dx > 0 && curIdx > 0) {
+        } else if (rawDx > 0 && curIdx > 0) {
           triggerHaptic("light");
           setNpTab(tabOrder[curIdx - 1]);
         }
@@ -5216,16 +5541,108 @@ async function loadAppData() {
     }
     mode = null;
     currentDy = 0;
+    currentDx = 0;
   }
 
   sheet.addEventListener("touchend", finishGesture, { passive: true });
-  sheet.addEventListener("touchcancel", () => {
-    sheet.classList.remove("dragging");
-    sheet.style.transform = "";
-    sheet.style.opacity = "";
-    mode = null;
-    currentDy = 0;
+  sheet.addEventListener("touchcancel", resetAll, { passive: true });
+})();
+
+// 3. Main App Shell horizontal swipe between Library <-> Playlists <-> Settings
+(function attachMainTabSwipe() {
+  const shell = $("appShell");
+  if (!shell) return;
+  const order = ["Library", "Playlists", "Settings"];
+  let sx = 0, sy = 0, st = 0, locked = null;
+  shell.addEventListener("touchstart", (e) => {
+    if (state.npOpen || state.fsLyricsOpen || state.searchOpen || e.touches.length !== 1) { locked = "ignore"; return; }
+    if (e.target.closest("#miniPlayer, input, textarea, .chip-row, .sub-toolbar")) { locked = "ignore"; return; }
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY; st = performance.now(); locked = null;
   }, { passive: true });
+  shell.addEventListener("touchmove", (e) => {
+    if (locked !== null || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - sx, dy = e.touches[0].clientY - sy;
+    if (Math.abs(dx) < 14 && Math.abs(dy) < 14) return;
+    locked = Math.abs(dx) > Math.abs(dy) * 1.45 ? "h" : "ignore";
+  }, { passive: true });
+  shell.addEventListener("touchend", (e) => {
+    if (locked === "h" && e.changedTouches?.[0]) {
+      const dx = e.changedTouches[0].clientX - sx;
+      const dt = Math.max(1, performance.now() - st);
+      if (Math.abs(dx) > 68 || (Math.abs(dx) > 38 && Math.abs(dx) / dt > 0.48)) {
+        const idx = order.indexOf(state.activeTab);
+        if (dx < 0 && idx < order.length - 1) { triggerHaptic("light"); switchTab(order[idx + 1]); }
+        else if (dx > 0 && idx > 0) { triggerHaptic("light"); switchTab(order[idx - 1]); }
+      }
+    }
+    locked = null;
+  }, { passive: true });
+})();
+
+// 4. Universal Bottom-Sheet interactive drag-down-to-close + Fullscreen left dock edge swipe
+(function attachSheetAndFsSwipes() {
+  let activeOverlay = null, activeSheet = null, sy = 0, st = 0, curDy = 0;
+  document.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1) return;
+    const handle = e.target.closest(".sheet-handle, .sheet-head");
+    if (!handle) return;
+    const ov = handle.closest(".sheet-overlay.open");
+    const sh = handle.closest(".sheet");
+    if (!ov || !sh) return;
+    activeOverlay = ov; activeSheet = sh;
+    sy = e.touches[0].clientY; st = performance.now(); curDy = 0;
+    sh.classList.add("dragging");
+  }, { passive: true });
+  document.addEventListener("touchmove", (e) => {
+    if (!activeSheet || e.touches.length !== 1) return;
+    curDy = Math.max(0, e.touches[0].clientY - sy);
+    activeSheet.style.transform = `translateY(${curDy}px)`;
+  }, { passive: true });
+  const endSheetDrag = () => {
+    if (!activeSheet || !activeOverlay) return;
+    const dt = Math.max(1, performance.now() - st);
+    activeSheet.classList.remove("dragging");
+    activeSheet.style.transform = "";
+    if (curDy > 90 || (curDy > 38 && curDy / dt > 0.45)) {
+      triggerHaptic("light");
+      const id = activeOverlay.id;
+      if (id === "songModal") closeSongModal();
+      else if (id === "tournamentSheet" && window.pulseFun) window.pulseFun.closeTournament();
+      else if (id === "quizSheet" && window.pulseFun) window.pulseFun.closeQuiz();
+      else if (id === "lyricCardSheet" && window.pulseFun) window.pulseFun.closeLyricCard();
+      else activeOverlay.classList.remove("open");
+    }
+    activeOverlay = null; activeSheet = null; curDy = 0;
+  };
+  document.addEventListener("touchend", endSheetDrag, { passive: true });
+  document.addEventListener("touchcancel", endSheetDrag, { passive: true });
+
+  // Fullscreen left edge swipe to open/close left dock
+  const fsOv = $("fsLyricsOverlay");
+  if (fsOv) {
+    let fsx = 0, fsy = 0, validEdge = false;
+    fsOv.addEventListener("touchstart", (e) => {
+      if (!state.fsLyricsOpen || e.touches.length !== 1) { validEdge = false; return; }
+      fsx = e.touches[0].clientX; fsy = e.touches[0].clientY;
+      const dock = $("fsSideDock");
+      validEdge = fsx < 48 || (dock && !dock.classList.contains("collapsed") && fsx < 180);
+    }, { passive: true });
+    fsOv.addEventListener("touchend", (e) => {
+      if (!validEdge || !e.changedTouches?.[0]) return;
+      const dx = e.changedTouches[0].clientX - fsx;
+      const dy = e.changedTouches[0].clientY - fsy;
+      if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+        const dock = $("fsSideDock");
+        if (dock) {
+          const nextCollapsed = dx < 0;
+          dock.classList.toggle("collapsed", nextCollapsed);
+          try { localStorage.setItem("pulse_fs_dock_collapsed", nextCollapsed ? "1" : "0"); } catch {}
+          triggerHaptic("light");
+        }
+      }
+      validEdge = false;
+    }, { passive: true });
+  }
 })();
 
 // ===================== EVENT BINDINGS =====================
@@ -5850,6 +6267,61 @@ on("fsStyleTabs", "click", (e) => {
   triggerHaptic("light");
   applyFsStyle(btn.dataset.fsStyle);
   saveSettings(true);
+});
+(function initFsDockMobile() {
+  const dock = $("fsSideDock");
+  if (!dock) return;
+  const saved = localStorage.getItem("pulse_fs_dock_collapsed");
+  dock.classList.toggle("collapsed", saved === null ? true : saved === "1");
+})();
+on("fsDockToggleBtn", "click", () => {
+  const dock = $("fsSideDock");
+  if (!dock) return;
+  triggerHaptic("light");
+  const next = !dock.classList.contains("collapsed");
+  dock.classList.toggle("collapsed", next);
+  try { localStorage.setItem("pulse_fs_dock_collapsed", next ? "1" : "0"); } catch {}
+});
+on("fsFxToggleBtn", "click", () => {
+  triggerHaptic("light");
+  const open = $("fsFxTray")?.classList.toggle("open");
+  $("fsFxToggleBtn")?.classList.toggle("active", Boolean(open));
+});
+on("fsTranslateBtn", "click", async () => {
+  const song = getSongById(state.playingId || state.selectedId);
+  if (!song?.lyrics?.trim()) { showToast("Tato písnička nemá lyrics k překladu.", true); return; }
+  const lang = state.activeTranslationLang || getSelectedTranslateLang() || "cs";
+  const ck = getTranslationCacheKey(song, lang);
+  const showingNow = Boolean(state.translationCache[ck] && state.activeTranslationLang === lang && state.translationMode !== "original");
+  if (showingNow) {
+    state.translationMode = "original";
+    renderLyricsView(song, true); renderFsLyrics(true);
+    return;
+  }
+  if (state.translationCache[ck]) {
+    state.activeTranslationLang = lang;
+    state.translationMode = state.settings.defaultTranslationMode === "original" ? "both" : (state.settings.defaultTranslationMode || "both");
+    renderLyricsView(song, true); renderFsLyrics(true);
+    return;
+  }
+  const btn = $("fsTranslateBtn"), lbl = $("fsTranslateLabel");
+  if (btn) { btn.disabled = true; btn.dataset.loading = "1"; }
+  if (lbl) lbl.textContent = "Překládám...";
+  try {
+    const full = await fetchLyricsTranslation(song, lang);
+    if (full) {
+      state.translationCache[ck] = full;
+      state.activeTranslationLang = lang;
+      state.translationMode = state.settings.defaultTranslationMode === "original" ? "both" : (state.settings.defaultTranslationMode || "both");
+      renderLyricsView(song, true); renderFsLyrics(true);
+      showToast("Lyrics přeloženy");
+    }
+  } catch (err) {
+    showToast(err.message || "Chyba při překladu", true);
+  } finally {
+    if (btn) { btn.disabled = false; delete btn.dataset.loading; }
+    renderFsLyrics(false);
+  }
 });
 ["volumeBar", "fsVolumeBar"].forEach((id) => on(id, "input", (e) => {
   const v = Math.max(0, Math.min(1, Number(e.target.value)));

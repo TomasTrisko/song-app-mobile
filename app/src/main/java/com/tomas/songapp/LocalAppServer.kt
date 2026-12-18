@@ -2239,8 +2239,7 @@ class LocalAppServer(private val appContext: Context) {
         val etag = "\"${total}-${file.lastModified()}\""
         val rawRange = parseRange(req.headers["range"], total)
         if (rawRange == null && req.headers["if-none-match"]?.trim() == etag) {
-            val cc = if (mime.startsWith("image/")) "public, max-age=31536000, immutable" else "no-cache"
-            val h304 = "HTTP/1.1 304 Not Modified\r\nETag: $etag\r\nCache-Control: $cc\r\nConnection: close\r\n\r\n"
+            val h304 = "HTTP/1.1 304 Not Modified\r\nETag: $etag\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
             out.write(h304.toByteArray(StandardCharsets.US_ASCII))
             out.flush()
             return
@@ -2259,7 +2258,7 @@ class LocalAppServer(private val appContext: Context) {
         sb.append("Content-Length: $len\r\n")
         sb.append("ETag: $etag\r\n")
         if (mime.startsWith("image/")) {
-            sb.append("Cache-Control: public, max-age=31536000, immutable\r\n")
+            sb.append("Cache-Control: no-cache\r\n")
         }
         if (rawRange != null) sb.append("Content-Range: bytes $start-$end/$total\r\n")
         sb.append("Connection: close\r\n\r\n")

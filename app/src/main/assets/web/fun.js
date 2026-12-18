@@ -62,8 +62,8 @@
   }
 
   function coverHtmlSmall(song, size = 22) {
-    if (song?.coverFile) return `<img class="cover-img" src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || "")}" alt="" />`;
-    return `<div class="cover-placeholder" style="background:${song ? getGradient(song.id) : "#1b1f2e"}">${ICONS.music(size)}</div>`;
+    if (song?.coverFile) return `<img class="cover-img" src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || song.id || "")}" alt="" />`;
+    return `<div class="cover-placeholder" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:${song ? gradientFor(song.id) : "#1b1f2e"}">${ICONS.music(size)}</div>`;
   }
 
   // ===================== INJECT SLIDE SHEETS =====================

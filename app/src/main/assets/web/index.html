@@ -794,28 +794,41 @@
           <div class="fs-artist ellipsis" id="fsArtist"></div>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-        <button type="button" class="fs-back-btn" id="fsLyricCardBtn" title="Karta s citátem z lyrics (PNG)">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><path d="M7 9h6"></path><path d="M7 13h10"></path><path d="M7 17h4"></path></svg>
-        </button>
-        <button type="button" class="fs-back-btn" id="fsShareLyricsBtn" title="Sdílet / kopírovat řádek">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
-        </button>
-        <button type="button" class="fs-back-btn" id="exitFsLyricsBtn">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
-          <span>Zpět</span>
-        </button>
-      </div>
     </div>
 
-    <div class="fs-style-tabs-wrap">
-      <div class="fs-style-tabs" id="fsStyleTabs">
-        <button type="button" class="fs-style-tab active" data-fs-style="lyrics">Lyrics</button>
-        <button type="button" class="fs-style-tab" data-fs-style="vinyl">Vinyl</button>
-        <button type="button" class="fs-style-tab" data-fs-style="poster">Plakát</button>
-        <button type="button" class="fs-style-tab" data-fs-style="zen">Zen</button>
+    <!-- Collapsible Left Vertical Dock (Matches PC Fullscreen) -->
+    <aside class="fs-side-dock" id="fsSideDock" aria-label="Ovládání fullscreen režimu">
+      <div class="fs-dock-panel">
+        <div class="fs-dock-group fs-style-tabs" id="fsStyleTabs">
+          <button type="button" class="fs-style-tab active" data-fs-style="lyrics">Lyrics</button>
+          <button type="button" class="fs-style-tab" data-fs-style="vinyl">Vinyl</button>
+          <button type="button" class="fs-style-tab" data-fs-style="poster">Plakát</button>
+          <button type="button" class="fs-style-tab" data-fs-style="zen">Zen</button>
+        </div>
+        <div class="fs-dock-sep"></div>
+        <div class="fs-dock-group">
+          <button type="button" class="fs-dock-btn" id="fsTranslateBtn" title="Přeložit / skrýt překlad">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
+            <span id="fsTranslateLabel">Přeložit</span>
+          </button>
+          <button type="button" class="fs-dock-btn" id="fsLyricCardBtn" title="Karta s citátem z lyrics (PNG)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><path d="M7 9h6"></path><path d="M7 13h10"></path><path d="M7 17h4"></path></svg>
+            <span>Karta</span>
+          </button>
+          <button type="button" class="fs-dock-btn" id="fsShareLyricsBtn" title="Sdílet / kopírovat řádek">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
+            <span>Sdílet</span>
+          </button>
+          <button type="button" class="fs-dock-btn fs-dock-exit" id="exitFsLyricsBtn">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+            <span>Zpět</span>
+          </button>
+        </div>
       </div>
-    </div>
+      <button type="button" class="fs-dock-toggle" id="fsDockToggleBtn" title="Vysunout / zasunout menu">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+      </button>
+    </aside>
 
     <div class="fs-stage-view" id="fsStageView">
       <div class="fs-vinyl-stage">
@@ -852,39 +865,50 @@
     </div>
 
     <div class="fs-bottom-bar">
+      <div class="fs-fx-tray" id="fsFxTray">
+        <div class="fs-fx-row">
+          <div class="fs-fx-item">
+            <span id="fsPitchResetBtn">Pitch <strong id="fsPitchVal">+0 st</strong></span>
+            <input type="range" id="fsPitchBar" min="-12" max="12" step="1" value="0" />
+          </div>
+          <div class="fs-fx-item fs-fx-reverb">
+            <span id="fsReverbResetBtn">Reverb <strong id="fsReverbVal">0%</strong></span>
+            <input type="range" id="fsReverbBar" min="0" max="100" step="5" value="0" />
+          </div>
+        </div>
+        <div class="fs-vol-row">
+          <button type="button" class="ctrl-btn" id="fsMuteBtn" title="Ztlumit" style="padding:4px;">
+            <svg id="fsVolIconOn" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>
+            <svg id="fsVolIconOff" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>
+          </button>
+          <input type="range" id="fsVolumeBar" min="0" max="1" step="0.02" value="0.4" style="flex:1;" />
+          <span id="fsVolumeVal" class="time-label">40%</span>
+        </div>
+      </div>
+
       <div class="fs-seek-wrap">
         <span class="time-label" id="fsCurTime">0:00</span>
         <input type="range" id="fsSeekBar" class="seek-scrubber" min="0" max="100" value="0" step="0.1" />
         <span class="time-label" id="fsTotalTime">0:00</span>
       </div>
-      <div class="fs-controls-row">
+
+      <div class="fs-controls-pill">
         <button type="button" class="ctrl-btn" id="fsPrevBtn" title="Předchozí">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5" stroke="currentColor" stroke-width="2.5"></line></svg>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><polygon points="19 20 9 12 19 4 19 20"></polygon><line x1="5" y1="19" x2="5" y2="5" stroke="currentColor" stroke-width="2.5"></line></svg>
         </button>
         <button type="button" class="ctrl-play ctrl-play-sm" id="fsPlayPauseBtn" title="Přehrát / Pozastavit">
-          <svg id="fsPlayIcon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
-          <svg id="fsPauseIcon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="display:none;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+          <svg id="fsPlayIcon" width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>
+          <svg id="fsPauseIcon" width="19" height="19" viewBox="0 0 24 24" fill="currentColor" style="display:none;"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
         </button>
         <button type="button" class="ctrl-btn" id="fsNextBtn" title="Další">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2.5"></line></svg>
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 4 15 12 5 20 5 4"></polygon><line x1="19" y1="5" x2="19" y2="19" stroke="currentColor" stroke-width="2.5"></line></svg>
         </button>
-        <button type="button" class="ctrl-btn" id="fsMuteBtn" title="Ztlumit">
-          <svg id="fsVolIconOn" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>
-          <svg id="fsVolIconOff" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>
-        </button>
-        <input type="range" id="fsVolumeBar" min="0" max="1" step="0.02" value="0.4" style="flex:1; max-width:110px;" />
-        <span id="fsVolumeVal" class="time-label">40%</span>
-      </div>
-      <div class="fs-fx-row">
-        <div class="fs-fx-item">
-          <span id="fsPitchResetBtn">Pitch <strong id="fsPitchVal">+0 st</strong></span>
-          <input type="range" id="fsPitchBar" min="-12" max="12" step="1" value="0" />
-        </div>
-        <div class="fs-fx-item fs-fx-reverb">
-          <span id="fsReverbResetBtn">Reverb <strong id="fsReverbVal">0%</strong></span>
-          <input type="range" id="fsReverbBar" min="0" max="100" step="5" value="0" />
-        </div>
+        <span class="fs-pill-sep"></span>
         <button type="button" class="audio-8d-btn fs-8d-btn" id="fsAudio8dBtn" title="8D Audio"><span>8D</span></button>
+        <button type="button" class="fs-fx-toggle-btn" id="fsFxToggleBtn" title="Pitch, Reverb a Hlasitost">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"></line><line x1="4" y1="10" x2="4" y2="3"></line><line x1="12" y1="21" x2="12" y2="12"></line><line x1="12" y1="8" x2="12" y2="3"></line><line x1="20" y1="21" x2="20" y2="16"></line><line x1="20" y1="12" x2="20" y2="3"></line><line x1="1" y1="14" x2="7" y2="14"></line><line x1="9" y1="8" x2="15" y2="8"></line><line x1="17" y1="16" x2="23" y2="16"></line></svg>
+          <span>FX</span>
+        </button>
       </div>
     </div>
   </div>
