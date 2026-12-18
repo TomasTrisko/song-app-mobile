@@ -1,6 +1,11 @@
 const OFFLINE_CACHE = "song-app-offline-v1";
 const DEFAULT_SETTINGS = {
   lightweightMode: false,
+  autoBackgroundLw: true,
+  lwKeepCovers: false,
+  lwStaticColors: false,
+  lwVisualizer: "off",
+  lwTextOnlyFs: false,
   amoledBlack: false,
   themeMode: "color-dynamic-dark",
   dynamicColor: true,
@@ -11,6 +16,7 @@ const DEFAULT_SETTINGS = {
   customGradient: null,
   songGradients: {},
   autoScrollLyrics: true,
+  loudnessNormalize: false,
   mediaSession: true,
   pauseOnDisconnect: true,
   hapticFeedback: true,
@@ -23,9 +29,11 @@ const DEFAULT_SETTINGS = {
   lastVolume: 40,
   lastPitch: 0,
   lastReverb: 0,
-  lastAudio8D: false,
   playerStyle: "classic",
   fsStyle: "lyrics",
+  fsDefaultStyle: "lyrics",
+  fsUpNextEnabled: true,
+  fsUpNextLeadSec: 18,
   lastShuffle: false,
   lastRepeat: "off",
   rememberPlaybackState: true,
@@ -112,6 +120,21 @@ const SELECT_OPTIONS = {
     { value: "10", label: "10 s" },
     { value: "15", label: "15 s" },
     { value: "30", label: "30 s" },
+  ],
+  fsDefaultStyle: [
+    { value: "lyrics", label: "Lyrics", sub: "Klasický centrovaný text" },
+    { value: "vinyl", label: "Vinyl", sub: "Točící se deska + klikatelné lyrics" },
+    { value: "poster", label: "Plakát", sub: "Velký obal alba + klikatelné lyrics" },
+    { value: "zen", label: "Zen", sub: "Minimalistický fokus na aktuální řádek" },
+  ],
+  fsUpNextLeadSec: [
+    { value: "10", label: "10 s", sub: "Krátce před koncem" },
+    { value: "18", label: "18 s", sub: "Vyvážený předstih (výchozí)" },
+    { value: "30", label: "30 s", sub: "Delší předstih před koncem" },
+  ],
+  lwVisualizer: [
+    { value: "off", label: "Úplně vypnout", sub: "Nulová GPU zátěž (výchozí)" },
+    { value: "simple15", label: "Jednoduchý (15 FPS)", sub: "Úsporný plochý EQ bez efektů" },
   ],
   defaultTranslationMode: [
     { value: "both", label: "Obojí", sub: "Originální text i překlad pod sebou" },
@@ -262,7 +285,6 @@ const state = {
   syncCursor: -1,
   pitchSemitones: 0,
   reverbPercent: 0,
-  audio8D: false,
   shuffle: false,
   repeatMode: "off",
   loopA: null,
@@ -270,6 +292,7 @@ const state = {
   settings: { ...DEFAULT_SETTINGS, ...loadRawLocalSettings() },
   selectedTranslateLang: "cs",
   translationCache: {},
+  titleTranslationCache: {},
   activeTranslationLang: null,
   translationMode: "both",
   translating: false,
@@ -346,8 +369,10 @@ function formatLrcTime(sec) {
   return `[${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}.${String(cs).padStart(2, "0")}]`;
 }
 
+const showCovers = () => !state.settings.lightweightMode || Boolean(state.settings.lwKeepCovers);
+
 function renderCoverHtml(song, iconSize = 26) {
-  if (state.settings.lightweightMode) return "";
+  if (!showCovers()) return "";
   if (song && song.coverFile) {
     return `<img class="cover-img" src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || song.id || "")}" alt="" decoding="async" />`;
   }
@@ -536,7 +561,7 @@ function notifyAndroidPlayback(playing) {
   const posMs = isFinite(audioEl.currentTime) ? Math.max(0, Math.floor(audioEl.currentTime * 1000)) : 0;
   const durMs = isFinite(audioEl.duration) && audioEl.duration > 0 ? Math.floor(audioEl.duration * 1000) : 0;
   const speed = isFinite(audioEl.playbackRate) && audioEl.playbackRate > 0 ? audioEl.playbackRate : 1.0;
-  const cover = (!state.settings.lightweightMode && song.coverFile) ? song.coverFile : "";
+  const cover = (showCovers() && song.coverFile) ? song.coverFile : "";
   try {
     if (typeof window.AndroidApp.updatePlaybackMedia === "function") {
       window.AndroidApp.updatePlaybackMedia(
@@ -559,7 +584,8 @@ function stopNativePoll() {
 }
 function startNativePoll() {
   if (!USE_NATIVE_AUDIO || state.isBackground || document.hidden || !nativeAudio.playing || nativePollTimer) return;
-  const stepMs = state.settings.lightweightMode ? 900 : 250;
+  const lyricsActive = state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics");
+  const stepMs = state.settings.lightweightMode ? (lyricsActive ? 280 : 650) : 250;
   nativePollTimer = setInterval(() => {
     if (state.isBackground || document.hidden || !nativeAudio.playing) { stopNativePoll(); return; }
     try {
@@ -680,9 +706,11 @@ window.handleAndroidBackgroundState = function (isBg) {
   const bg = Boolean(isBg);
   if (state.isBackground === bg) return;
   state.isBackground = bg;
-  document.body.classList.toggle("auto-lightweight", bg);
+  const autoLw = state.settings.autoBackgroundLw !== false;
+  document.body.classList.toggle("auto-lightweight", bg && autoLw);
   document.body.classList.toggle("app-background", bg);
   if (bg) {
+    saveUiSession();
     stopNativePoll();
     if (!USE_NATIVE_AUDIO) {
       if (state.playingId && !audioEl.paused && Date.now() > userPauseUntilTs) {
@@ -1402,7 +1430,9 @@ function switchTab(tabName) {
     loadNetworkInfo();
     $("offlineCountLabel").textContent = String(state.songs.length);
     renderCoverGradientPicker();
+    refreshStorageInfo();
   }
+  saveUiSession();
 }
 
 function openSearchDrawer() {
@@ -1468,6 +1498,7 @@ function setNpTab(tab) {
     ? (nextIdx > prevIdx ? "swipe-in-right" : "swipe-in-left")
     : "";
   state.npTab = tab;
+  saveUiSession();
   $("npTabs").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.npTab === tab));
   [["player", "npTabPlayer"], ["lyrics", "npTabLyrics"], ["fx", "npTabFx"]].forEach(([k, id]) => {
     const el = $(id);
@@ -1941,7 +1972,7 @@ function renderLibrary() {
     return;
   }
   const viewMode = state.settings.viewMode || "grid";
-  const useList = state.settings.lightweightMode || viewMode === "list" || state.libraryMode !== "all";
+  const useList = !showCovers() || viewMode === "list" || state.libraryMode !== "all";
   container.className = useList ? "songs-list" : "songs-grid";
   container.innerHTML = useList ? list.map((s) => songRowHtml(s)).join("") : list.map(songCardHtml).join("");
   $("viewToggleIcon").innerHTML = useList
@@ -1962,7 +1993,7 @@ function renderPlaylists() {
       return `
         <div class="playlist-card" data-open-pl="${escapeHtml(pl.id)}">
           <div class="playlist-thumb" style="background:${gradientFor(pl.id)};color:rgba(255,255,255,0.85);">
-            ${firstCover && !state.settings.lightweightMode ? `<img class="cover-img" src="${escapeHtml(firstCover.coverFile)}?v=${encodeURIComponent(firstCover._ts || firstCover.id || "")}" alt="" decoding="async" />` : (isSmart ? ICONS.sparkle(22) : ICONS.music(22))}
+            ${firstCover && showCovers() ? `<img class="cover-img" src="${escapeHtml(firstCover.coverFile)}?v=${encodeURIComponent(firstCover._ts || firstCover.id || "")}" alt="" decoding="async" />` : (isSmart ? ICONS.sparkle(22) : ICONS.music(22))}
           </div>
           <div class="playlist-meta">
             <div class="playlist-name ellipsis">${escapeHtml(pl.name)}${isSmart ? `<span class="smart-pl-badge">SMART</span>` : ""}</div>
@@ -1992,12 +2023,14 @@ function openPlaylistDetail(plId) {
   $("playlistsHome").style.display = "none";
   $("playlistDetail").style.display = "flex";
   renderPlaylists();
+  saveUiSession();
 }
 
 function closePlaylistDetail() {
   state.activePlaylistId = null;
   $("playlistDetail").style.display = "none";
   $("playlistsHome").style.display = "flex";
+  saveUiSession();
 }
 
 function renderSearch() {
@@ -2169,11 +2202,31 @@ function getTranslationCacheKey(song, lang) {
   return `${song.id}::${lang}::${song.lyrics || ""}`;
 }
 
+function getDisplaySongTitle(song) {
+  if (!song) return "Bez názvu";
+  const lang = state.activeTranslationLang || getSelectedTranslateLang();
+  const ck = lang ? getTranslationCacheKey(song, lang) : "";
+  const showTr = Boolean(ck && state.translationCache[ck] && state.activeTranslationLang === lang && state.translationMode !== "original");
+  if (showTr && state.titleTranslationCache[ck]) return state.titleTranslationCache[ck];
+  return song.title || "Bez názvu";
+}
+
+function refreshTranslatedViews(song) {
+  if (!song) return;
+  renderPlayer();
+  renderNowPlaying();
+  renderLyricsView(song, true);
+  if (state.fsLyricsOpen) renderFsLyrics(true);
+}
+
 async function fetchLyricsTranslation(song, targetLang) {
   // Always parse this exact song's lyrics (never reuse stale state.parsedLyrics from a previous song!)
   const parsed = parseLyrics(song.lyrics);
   const nonEmptyIndices = [];
   const textsToSend = [];
+  const rawTitle = (song.title || "").trim();
+  const hasTitle = Boolean(rawTitle);
+  if (hasTitle) textsToSend.push(rawTitle);
   parsed.lines.forEach((l, idx) => {
     if (!l.isEmpty) { nonEmptyIndices.push(idx); textsToSend.push(l.text); }
   });
@@ -2187,9 +2240,13 @@ async function fetchLyricsTranslation(song, targetLang) {
   if (!res.ok) throw new Error("Překlad se nezdařil");
   const data = await res.json();
   const trLines = Array.isArray(data.lines) ? data.lines : [];
+  const offset = hasTitle ? 1 : 0;
+  if (hasTitle && trLines[0]) {
+    state.titleTranslationCache[getTranslationCacheKey(song, targetLang)] = String(trLines[0]).trim();
+  }
   const full = new Array(parsed.lines.length).fill("");
   nonEmptyIndices.forEach((lineIdx, k) => {
-    full[lineIdx] = trLines[k] !== undefined ? trLines[k] : parsed.lines[lineIdx].text;
+    full[lineIdx] = trLines[k + offset] !== undefined ? trLines[k + offset] : parsed.lines[lineIdx].text;
   });
   return full;
 }
@@ -2206,8 +2263,7 @@ async function translateCurrentLyrics() {
   if (state.translationCache[cacheKey]) {
     state.activeTranslationLang = targetLang;
     state.translationMode = state.settings.defaultTranslationMode || "both";
-    renderLyricsView(song, true);
-    if (state.fsLyricsOpen) renderFsLyrics(true);
+    refreshTranslatedViews(song);
     return;
   }
 
@@ -2223,10 +2279,9 @@ async function translateCurrentLyrics() {
     state.activeTranslationLang = targetLang;
     state.translationMode = state.settings.defaultTranslationMode || "both";
     if ((state.playingId || state.selectedId) === songId) {
-      renderLyricsView(song, true);
-      if (state.fsLyricsOpen) renderFsLyrics(true);
+      refreshTranslatedViews(song);
     }
-    showToast("Lyrics přeloženy");
+    showToast("Lyrics i název přeloženy");
   } catch (err) {
     showToast(err.message || "Chyba při překladu", true);
   } finally {
@@ -2256,8 +2311,7 @@ function scheduleAutoTranslate(song) {
         if (full) {
           state.translationCache[cacheKey] = full;
           if ((state.playingId || state.selectedId) === song.id) {
-            renderLyricsView(song, true);
-            if (state.fsLyricsOpen) renderFsLyrics(true);
+            refreshTranslatedViews(song);
           }
         }
       } catch {}
@@ -2518,20 +2572,21 @@ function renderFsLyrics(force = false) {
   if (!song) return;
   const songChanged = fsLastSongId !== song.id;
   fsLastSongId = song.id;
-  $("fsTitle").textContent = song.title || "Bez názvu";
+  const displayTitle = getDisplaySongTitle(song);
+  $("fsTitle").textContent = displayTitle;
   $("fsArtist").textContent = song.artist || "";
   $("fsBgCover").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
   $("fsCoverMini").innerHTML = renderCoverHtml(song, 18);
   const fvc = $("fsVinylCover"), fpc = $("fsPosterCover");
-  if (fvc) fvc.innerHTML = renderCoverHtml(song, 36);
-  if (fpc) fpc.innerHTML = renderCoverHtml(song, 54);
-  if ($("fsPosterTitle")) $("fsPosterTitle").textContent = song.title || "Bez názvu";
+  const lwPlaceholder = (sz) => `<div class="cover-placeholder fs-lw-placeholder">${ICONS.music(sz)}</div>`;
+  if (fvc) fvc.innerHTML = showCovers() ? renderCoverHtml(song, 36) : lwPlaceholder(36);
+  if (fpc) fpc.innerHTML = showCovers() ? renderCoverHtml(song, 54) : lwPlaceholder(56);
+  if ($("fsPosterTitle")) $("fsPosterTitle").textContent = displayTitle;
   if ($("fsPosterArtist")) $("fsPosterArtist").textContent = song.artist || "";
   if ($("fsPosterMeta")) {
     const bits = [];
     if (song.album) bits.push(`<span class="fs-stage-pill">${escapeHtml(song.album)}</span>`);
     if (song.bpm) bits.push(`<span class="fs-stage-pill">${Number(song.bpm)} BPM</span>`);
-    if (state.audio8D) bits.push(`<span class="fs-stage-pill accent">8D Audio</span>`);
     $("fsPosterMeta").innerHTML = bits.join("");
   }
 
@@ -2577,22 +2632,34 @@ function renderFsLyrics(force = false) {
 function syncFsActiveLyric(activeIdx, shouldScroll = true) {
   if (!state.fsLyricsOpen) return;
   const nodes = cachedFsLyricNodes.length ? cachedFsLyricNodes : $("fsLyricsContent").querySelectorAll(".fs-lyric-line[data-fs-idx]");
-  let activeNode = null;
+  let activeNode = null, activePos = -1;
   for (let i = 0; i < nodes.length; i++) {
     const n = nodes[i];
     const li = Number(n.dataset.fsIdx);
     const isAct = li === activeIdx;
     n.classList.toggle("active", isAct);
     n.classList.toggle("past", activeIdx >= 0 && li < activeIdx);
-    if (isAct) activeNode = n;
+    if (isAct) { activeNode = n; activePos = i; }
   }
   if (shouldScroll && activeNode && state.settings.autoScrollLyrics) {
-    scrollChildIntoCenter($("fsLyricsScroll"), activeNode, !state.settings.lightweightMode);
+    const fsBox = $("fsLyricsScroll");
+    if (fsBox && fsBox.clientHeight > 0) scrollChildIntoCenter(fsBox, activeNode, !state.settings.lightweightMode);
   }
-  const liveEl = $("fsLiveLyricLine");
+  const liveEl = $("fsLiveLyricLine"), next1El = $("fsLiveLyricNext1"), next2El = $("fsLiveLyricNext2");
   if (liveEl) {
+    const n1 = activePos >= 0 ? nodes[activePos + 1] : nodes[0];
+    const n2 = activePos >= 0 ? nodes[activePos + 2] : nodes[1];
     liveEl.innerHTML = activeNode ? activeNode.innerHTML : "";
-    $("fsLiveLyricBox")?.classList.toggle("has-text", Boolean(activeNode && activeNode.textContent.trim()));
+    if (activeNode) liveEl.dataset.fsIdx = activeNode.dataset.fsIdx; else delete liveEl.dataset.fsIdx;
+    if (next1El) {
+      next1El.innerHTML = n1 ? n1.innerHTML : "";
+      if (n1) next1El.dataset.fsIdx = n1.dataset.fsIdx; else delete next1El.dataset.fsIdx;
+    }
+    if (next2El) {
+      next2El.innerHTML = n2 ? n2.innerHTML : "";
+      if (n2) next2El.dataset.fsIdx = n2.dataset.fsIdx; else delete next2El.dataset.fsIdx;
+    }
+    $("fsLiveLyricBox")?.classList.toggle("has-text", Boolean((activeNode && activeNode.textContent.trim()) || (n1 && n1.textContent.trim())));
   }
 }
 
@@ -2612,37 +2679,62 @@ function syncVinylSpinSpeed() {
   document.body.classList.toggle("is-playing", Boolean(state.playingId && !isAudioPaused()));
 }
 
+let fsStyleAnimTimer = null;
 function applyFsStyle(styleVal = null) {
   const allowed = ["lyrics", "vinyl", "poster", "zen"];
+  const ov = $("fsLyricsOverlay");
+  const prev = ov?.dataset.fsStyle || state.settings.fsStyle || "lyrics";
   const next = allowed.includes(styleVal) ? styleVal : (allowed.includes(state.settings.fsStyle) ? state.settings.fsStyle : "lyrics");
   state.settings.fsStyle = next;
-  const ov = $("fsLyricsOverlay");
-  if (ov) ov.dataset.fsStyle = next;
+  if (ov) {
+    ov.dataset.fsStyle = next;
+    if (state.fsLyricsOpen && prev !== next && !state.settings.lightweightMode) {
+      ov.classList.remove("fs-style-anim");
+      void ov.offsetWidth;
+      ov.classList.add("fs-style-anim");
+      clearTimeout(fsStyleAnimTimer);
+      fsStyleAnimTimer = setTimeout(() => ov.classList.remove("fs-style-anim"), 460);
+    }
+  }
   $("fsStyleTabs")?.querySelectorAll("[data-fs-style]").forEach((b) => b.classList.toggle("active", b.dataset.fsStyle === next));
+  if (state.fsLyricsOpen && next !== "zen") {
+    requestAnimationFrame(() => syncFsActiveLyric(state.activeLyricIdx, true));
+  }
 }
 
-function openFsLyrics() {
+function openFsLyrics(styleOverride = null) {
   const song = getSongById(state.playingId || state.selectedId);
   if (!song) { showToast("Nejprve vyber písničku.", true); return; }
   state.fsLyricsOpen = true;
   $("fsLyricsOverlay").classList.add("open");
   setAndroidKeepScreenOn(true);
   vizSizeCache.delete("fsVisualizerCanvas");
-  applyFsStyle();
+  applyFsStyle(styleOverride || state.settings.fsDefaultStyle || "lyrics");
+  syncFsVizLabel();
   lastSeekPctStr = "";
   lastSeekCurStr = "";
   lastSeekTotStr = "";
   updateSeekbarUI();
   renderFsLyrics(true);
+  requestAnimationFrame(() => syncFsActiveLyric(state.activeLyricIdx, true));
   scheduleAutoTranslate(song);
+  if (USE_NATIVE_AUDIO && state.settings.lightweightMode && nativeAudio.playing) { stopNativePoll(); startNativePoll(); }
   if (!isAudioPaused()) startAnimationLoop();
 }
 
+function closeFsGradPopover() {
+  $("fsGradPopover")?.classList.remove("open");
+  $("fsColorsBtn")?.classList.remove("active");
+}
+
 function closeFsLyrics() {
+  closeFsGradPopover();
+  $("fsUpNextCard")?.classList.remove("visible");
   state.fsLyricsOpen = false;
   $("fsLyricsOverlay").classList.remove("open");
   setAndroidKeepScreenOn(false);
   releaseCanvas("fsVisualizerCanvas");
+  if (USE_NATIVE_AUDIO && state.settings.lightweightMode && nativeAudio.playing) { stopNativePoll(); startNativePoll(); }
 }
 
 // ===================== PLAYBACK, SHUFFLE (100% FULL CYCLE + 80% CROSS-CYCLE COOLDOWN + PERSISTENT HISTORY), QUEUE, A-B LOOP =====================
@@ -3152,6 +3244,71 @@ function setSeekProgress(pct) {
   if (mf) mf.style.width = pStr;
 }
 
+let fsUpNextDismissedSongId = null, lastFsUpNextKey = "", lastFsUpNextSec = -1;
+
+function getNextUpTrack() {
+  if (!state.playingId) return null;
+  if (state.repeatMode === "one") {
+    const cur = getSongById(state.playingId);
+    return cur ? { song: cur, isRepeatOne: true, baseLabel: "Opakuje se" } : null;
+  }
+  if (state.upNextQueue.length) {
+    for (const id of state.upNextQueue) {
+      const s = getSongById(id);
+      if (s?.audioFile) return { song: s, isRepeatOne: false, baseLabel: "Další ve frontě" };
+    }
+  }
+  const upcoming = getUpcomingQueueSongs(1);
+  if (upcoming.length) {
+    return { song: upcoming[0], isRepeatOne: false, baseLabel: state.shuffle ? "Další · Shuffle" : "Další ve frontě" };
+  }
+  return null;
+}
+
+function updateFsUpNextCard(curSec, durSec) {
+  const card = $("fsUpNextCard");
+  if (!card) return;
+  if (state.settings.fsUpNextEnabled === false || !state.fsLyricsOpen || !state.playingId || !isFinite(durSec) || durSec <= 2) {
+    card.classList.remove("visible");
+    return;
+  }
+  if (fsUpNextDismissedSongId && fsUpNextDismissedSongId !== state.playingId) fsUpNextDismissedSongId = null;
+  if (fsUpNextDismissedSongId === state.playingId) {
+    card.classList.remove("visible");
+    return;
+  }
+  const cfgLead = Math.max(5, Math.min(60, Number(state.settings.fsUpNextLeadSec || 18)));
+  const leadWindow = durSec < cfgLead + 8 ? Math.max(4, durSec * 0.38) : cfgLead;
+  const rem = durSec - curSec;
+  if (rem <= 0.25 || rem > leadWindow) {
+    card.classList.remove("visible");
+    return;
+  }
+  const info = getNextUpTrack();
+  if (!info?.song) {
+    card.classList.remove("visible");
+    return;
+  }
+  const song = info.song;
+  const key = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${showCovers() ? 1 : 0}::${info.baseLabel}`;
+  if (lastFsUpNextKey !== key) {
+    lastFsUpNextKey = key;
+    $("fsUpNextTitle").textContent = song.title || "Bez názvu";
+    $("fsUpNextArtist").textContent = song.artist || "Neznámý interpret";
+    const cov = $("fsUpNextCover");
+    if (cov) cov.innerHTML = showCovers() ? renderCoverHtml(song, 16) : "";
+    card.dataset.repeatOne = info.isRepeatOne ? "1" : "0";
+  }
+  const secLeft = Math.max(1, Math.ceil(rem));
+  if (secLeft !== lastFsUpNextSec || !card.classList.contains("visible")) {
+    lastFsUpNextSec = secLeft;
+    $("fsUpNextLabel").textContent = `${info.baseLabel} · ${secLeft} s`;
+  }
+  const fill = $("fsUpNextBarFill");
+  if (fill) fill.style.width = `${Math.max(0, Math.min(100, (rem / leadWindow) * 100)).toFixed(1)}%`;
+  card.classList.add("visible");
+}
+
 function updateSeekbarUI() {
   const dur = getAudioDuration();
   const curSec = getAudioTime();
@@ -3178,6 +3335,7 @@ function updateSeekbarUI() {
     if (tot !== lastSeekTotStr) {
       $("fsTotalTime").textContent = tot;
     }
+    updateFsUpNextCard(curSec, dur);
   }
   lastSeekCurStr = cur;
   lastSeekTotStr = tot;
@@ -3191,9 +3349,9 @@ function renderPlayer() {
 
   $("miniPlayer").style.display = song ? "block" : "none";
   if (song) {
-    $("miniTitle").textContent = song.title || "Bez názvu";
+    $("miniTitle").textContent = getDisplaySongTitle(song);
     $("miniArtist").textContent = song.artist || "Neznámý interpret";
-    const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${state.settings.lightweightMode ? 1 : 0}`;
+    const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${showCovers() ? 1 : 0}`;
     if ($("miniCover").dataset.coverKey !== coverKey) {
       $("miniCover").dataset.coverKey = coverKey;
       $("miniCover").innerHTML = renderCoverHtml(song, 20);
@@ -3226,11 +3384,11 @@ function renderNowPlaying() {
   const st = getSongStat(song.id);
   const bpmSuffix = Number(song.bpm || 0) > 0 ? `${Number(song.bpm)} BPM` : "";
   const statSuffix = st.totalSeconds >= 60 ? formatListenMinutes(st.totalSeconds) : "";
-  $("npTitle").textContent = song.title || "Bez názvu";
+  $("npTitle").textContent = getDisplaySongTitle(song);
   $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album, statSuffix, bpmSuffix].filter(Boolean).join(" • ");
   $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
 
-  const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${state.settings.lightweightMode ? 1 : 0}`;
+  const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${showCovers() ? 1 : 0}`;
   const covBox = $("npCoverBox");
   if (covBox.dataset.coverKey !== coverKey) {
     covBox.dataset.coverKey = coverKey;
@@ -3244,10 +3402,9 @@ function renderNowPlaying() {
   if (state.npOpen && state.npTab === "fx") renderUpNextList();
 }
 
-// ===================== WEB AUDIO: POWER-EFFICIENT LAZY GRAPH (REVERB & 8D AUDIO ON-DEMAND, ZERO BG FFT) =====================
-let audioCtx = null, sourceNode = null, dryGain = null, wetGain = null, convolverNode = null, analyserNode = null, freqData = null;
-let pannerNode = null, lfoOsc = null, lfoGain = null;
-let graphHasConvolver = false, graphHasAnalyser = false, graphHas8D = false, suspendCtxTimer = null;
+// ===================== WEB AUDIO: POWER-EFFICIENT LAZY GRAPH (REVERB, LOUDNESS NORMALIZATION, ZERO BG FFT) =====================
+let audioCtx = null, sourceNode = null, dryGain = null, wetGain = null, convolverNode = null, compressorNode = null, normMakeupGain = null, analyserNode = null, freqData = null;
+let graphHasConvolver = false, graphHasAnalyser = false, graphHasCompressor = false, suspendCtxTimer = null;
 
 function buildReverbImpulse(ctx, seconds = 2.0, decay = 2.5) {
   const len = Math.floor(ctx.sampleRate * seconds);
@@ -3259,24 +3416,51 @@ function buildReverbImpulse(ctx, seconds = 2.0, decay = 2.5) {
   return impulse;
 }
 
+function isLwSimpleVizActive() {
+  return Boolean(state.settings.lightweightMode && state.settings.lwVisualizer === "simple15");
+}
+
+function applyLoudnessNormalization() {
+  if (!compressorNode || !normMakeupGain || !audioCtx) return;
+  const onFlag = Boolean(state.settings.loudnessNormalize);
+  const t = audioCtx.currentTime;
+  if (onFlag) {
+    compressorNode.threshold.setTargetAtTime(-20, t, 0.02);
+    compressorNode.knee.setTargetAtTime(18, t, 0.02);
+    compressorNode.ratio.setTargetAtTime(4, t, 0.02);
+    compressorNode.attack.setTargetAtTime(0.008, t, 0.02);
+    compressorNode.release.setTargetAtTime(0.22, t, 0.02);
+    normMakeupGain.gain.setTargetAtTime(1.26, t, 0.03);
+  } else {
+    compressorNode.threshold.setTargetAtTime(0, t, 0.02);
+    compressorNode.knee.setTargetAtTime(0, t, 0.02);
+    compressorNode.ratio.setTargetAtTime(1, t, 0.02);
+    normMakeupGain.gain.setTargetAtTime(1, t, 0.03);
+  }
+}
+
 function needsAudioGraphNow() {
-  if (Number(state.reverbPercent) > 0 || state.audio8D) return true;
-  if (state.isBackground || document.hidden || state.settings.lightweightMode) return false;
+  if (Number(state.reverbPercent) > 0 || Boolean(state.settings.loudnessNormalize)) return true;
+  if (state.isBackground || document.hidden) return false;
+  if (state.settings.lightweightMode) return isLwSimpleVizActive();
   return (state.settings.visualizerMode || "background") !== "off";
 }
 
 function updateAudioGraphRouting() {
   if (!audioCtx || !sourceNode) return;
-  const want8D = Boolean(state.audio8D) && typeof audioCtx.createStereoPanner === "function";
-  const wantReverb = Number(state.reverbPercent) > 0 || want8D;
-  const wantAnalyser = !state.isBackground && !document.hidden && !state.settings.lightweightMode && (state.settings.visualizerMode || "background") !== "off";
+  const wantReverb = Number(state.reverbPercent) > 0;
+  const wantComp = Boolean(state.settings.loudnessNormalize);
+  const wantAnalyser = !state.isBackground && !document.hidden && (
+    state.settings.lightweightMode ? isLwSimpleVizActive() : (state.settings.visualizerMode || "background") !== "off"
+  );
 
   if (wantReverb && !convolverNode) {
     convolverNode = audioCtx.createConvolver();
     convolverNode.buffer = buildReverbImpulse(audioCtx, 2.0, 2.5);
   }
-  if (want8D && !pannerNode) {
-    pannerNode = audioCtx.createStereoPanner();
+  if (wantComp && !compressorNode) {
+    compressorNode = audioCtx.createDynamicsCompressor();
+    normMakeupGain = audioCtx.createGain();
   }
   if (wantAnalyser && !analyserNode) {
     analyserNode = audioCtx.createAnalyser();
@@ -3285,49 +3469,42 @@ function updateAudioGraphRouting() {
     freqData = new Uint8Array(analyserNode.frequencyBinCount);
   }
 
-  if (wantReverb === graphHasConvolver && wantAnalyser === graphHasAnalyser && want8D === graphHas8D) return;
+  if (wantReverb === graphHasConvolver && wantAnalyser === graphHasAnalyser && wantComp === graphHasCompressor) {
+    if (wantComp) applyLoudnessNormalization();
+    return;
+  }
   try { sourceNode.disconnect(); } catch {}
   try { dryGain.disconnect(); } catch {}
   try { wetGain.disconnect(); } catch {}
   if (convolverNode) { try { convolverNode.disconnect(); } catch {} }
-  if (pannerNode) { try { pannerNode.disconnect(); } catch {} }
+  if (compressorNode) { try { compressorNode.disconnect(); } catch {} }
+  if (normMakeupGain) { try { normMakeupGain.disconnect(); } catch {} }
   if (analyserNode) { try { analyserNode.disconnect(); } catch {} }
 
-  const finalOut = wantAnalyser ? analyserNode : audioCtx.destination;
-  if (wantAnalyser) analyserNode.connect(audioCtx.destination);
-  const stageOut = want8D ? pannerNode : finalOut;
-  if (want8D) {
-    pannerNode.connect(finalOut);
-    if (!lfoOsc) {
-      lfoOsc = audioCtx.createOscillator();
-      lfoGain = audioCtx.createGain();
-      lfoOsc.type = "sine";
-      lfoOsc.frequency.value = 0.13;
-      lfoGain.gain.value = 0.88;
-      lfoOsc.connect(lfoGain);
-      lfoGain.connect(pannerNode.pan);
-      lfoOsc.start();
-    }
-  } else if (lfoOsc) {
-    try { lfoOsc.stop(); } catch {}
-    try { lfoOsc.disconnect(); } catch {}
-    try { lfoGain.disconnect(); } catch {}
-    lfoOsc = null; lfoGain = null;
-    if (pannerNode) pannerNode.pan.setValueAtTime(0, audioCtx.currentTime);
+  let tailNode = audioCtx.destination;
+  if (wantAnalyser) {
+    analyserNode.connect(tailNode);
+    tailNode = analyserNode;
+  }
+  if (wantComp) {
+    compressorNode.connect(normMakeupGain);
+    normMakeupGain.connect(tailNode);
+    tailNode = compressorNode;
   }
 
   if (wantReverb) {
     sourceNode.connect(dryGain);
-    dryGain.connect(stageOut);
+    dryGain.connect(tailNode);
     sourceNode.connect(convolverNode);
     convolverNode.connect(wetGain);
-    wetGain.connect(stageOut);
+    wetGain.connect(tailNode);
   } else {
-    sourceNode.connect(stageOut);
+    sourceNode.connect(tailNode);
   }
   graphHasConvolver = wantReverb;
   graphHasAnalyser = wantAnalyser;
-  graphHas8D = want8D;
+  graphHasCompressor = wantComp;
+  if (wantComp) applyLoudnessNormalization();
 }
 
 function ensureAudioGraph(forceCreate = false) {
@@ -3377,10 +3554,6 @@ function syncFxControlsOnly() {
   $("reverbValue").textContent = `${pct}%`;
   $("fsReverbBar").value = pct;
   $("fsReverbVal").textContent = `${pct}%`;
-  const t8d = $("audio8dToggle");
-  if (t8d) t8d.checked = Boolean(state.audio8D);
-  const f8d = $("fsAudio8dBtn");
-  if (f8d) f8d.classList.toggle("active", Boolean(state.audio8D));
   updateQuickFxBadge();
 }
 
@@ -3403,7 +3576,6 @@ function applyPitchRate() {
 function applyReverb() {
   const pct = Math.max(0, Math.min(100, Number(state.reverbPercent) || 0));
   state.reverbPercent = pct;
-  const effPct = state.audio8D ? Math.max(pct, 18) : pct;
   if (USE_NATIVE_AUDIO) {
     try { window.AndroidApp.nativeSetReverb(pct); } catch {}
     syncFxControlsOnly();
@@ -3411,26 +3583,17 @@ function applyReverb() {
   }
   syncFxControlsOnly();
   updateAudioGraphRouting();
-  if (dryGain && wetGain && audioCtx && effPct > 0) {
-    const wet = (effPct / 100) * 0.85;
+  if (dryGain && wetGain && audioCtx && pct > 0) {
+    const wet = (pct / 100) * 0.85;
     dryGain.gain.setTargetAtTime(Math.max(0.25, 1 - wet * 0.55), audioCtx.currentTime, 0.02);
     wetGain.gain.setTargetAtTime(wet, audioCtx.currentTime, 0.02);
   }
-}
-
-function setAudio8D(enabled) {
-  state.audio8D = Boolean(enabled);
-  if (state.audio8D && !USE_NATIVE_AUDIO) ensureAudioGraph(true);
-  applyReverb();
-  if (state.settings.rememberAudioFx) { state.settings.lastAudio8D = state.audio8D; saveSettings(); }
-  showToast(state.audio8D ? "8D Audio zapnuto (nejlepší se sluchátky)" : "8D Audio vypnuto");
 }
 
 function updateQuickFxBadge() {
   const parts = [];
   if (state.pitchSemitones !== 0) parts.push(`${state.pitchSemitones > 0 ? "+" : ""}${state.pitchSemitones}st`);
   if (state.reverbPercent > 0) parts.push(`Rev ${state.reverbPercent}%`);
-  if (state.audio8D) parts.push("8D");
   $("npQuickFxLabel").textContent = parts.length ? parts.join(" • ") : "FX";
   $("npQuickFxBtn").classList.toggle("active", parts.length > 0);
 }
@@ -3836,7 +3999,40 @@ function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25, nowTs = 0) {
   }
 }
 
+function drawSimpleLwBars(id, rgb1, alpha, nowTs) {
+  const c = $(id);
+  if (!c) return;
+  const isFs = id === "fsVisualizerCanvas";
+  const w = isFs ? window.innerWidth : (c.clientWidth || 0);
+  const h = isFs ? window.innerHeight : (c.clientHeight || 0);
+  if (w < 8 || h < 8) return;
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+  const ctx = vizCtxCache.get(id) || c.getContext("2d");
+  vizCtxCache.set(id, ctx);
+  ctx.clearRect(0, 0, w, h);
+  ctx.fillStyle = `rgba(${rgb1}, ${alpha})`;
+  const bars = 18, bw = w / bars, barW = Math.max(3, bw - 5);
+  if (freqData && !USE_NATIVE_AUDIO) {
+    const maxBin = freqData.length * 0.72;
+    for (let i = 0; i < bars; i++) {
+      const val = freqData[Math.min(freqData.length - 1, Math.floor((i / bars) * maxBin))] / 255;
+      const bh = Math.max(2, val * h * 0.28);
+      ctx.fillRect(i * bw + 2, h - bh, barW, bh);
+    }
+  } else {
+    const t = (nowTs || performance.now()) * 0.0024;
+    const beat = 0.56 + 0.44 * Math.sin(t * 2.0);
+    for (let i = 0; i < bars; i++) {
+      const env = Math.sin((i / (bars - 1)) * Math.PI);
+      const val = Math.max(0.06, Math.min(1, env * (0.5 + 0.35 * Math.sin(t * 1.8 + i * 0.6)) * beat));
+      const bh = Math.max(3, val * h * 0.24);
+      ctx.fillRect(i * bw + 2, h - bh, barW, bh);
+    }
+  }
+}
+
 function getVisualizerFrameIntervalMs() {
+  if (state.settings.lightweightMode) return 66;
   const fps = Number(state.settings.visualizerFps || 30);
   if (fps >= 120) return 0; // Native display refresh rate (e.g. 120Hz)
   if (fps >= 60) return 15;
@@ -3845,7 +4041,11 @@ function getVisualizerFrameIntervalMs() {
 }
 
 function needsAnimationLoop() {
-  if (state.settings.lightweightMode || state.isBackground || document.hidden || isAudioPaused()) return false;
+  if (state.isBackground || document.hidden || isAudioPaused()) return false;
+  if (state.settings.lightweightMode) {
+    if (isLwSimpleVizActive() && !(state.fsLyricsOpen && state.settings.lwTextOnlyFs)) return true;
+    return false;
+  }
   const mode = state.settings.visualizerMode || "background";
   const lyricsVisible = state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics");
   const hasAb = !USE_NATIVE_AUDIO && state.loopA !== null && state.loopB !== null;
@@ -3869,12 +4069,22 @@ function startAnimationLoop() {
     if (!USE_NATIVE_AUDIO && (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics"))) {
       updateActiveLyric(true);
     }
+    const lw = Boolean(state.settings.lightweightMode);
     const mode = state.settings.visualizerMode || "background";
     const interval = getVisualizerFrameIntervalMs();
-    if (mode !== "off" && (interval === 0 || now - lastVizDrawTs >= interval)) {
+    if ((lw ? isLwSimpleVizActive() : mode !== "off") && (interval === 0 || now - lastVizDrawTs >= interval)) {
       lastVizDrawTs = now;
       if (!USE_NATIVE_AUDIO && analyserNode && freqData) analyserNode.getByteFrequencyData(freqData);
-      if (state.fsLyricsOpen) {
+      if (lw) {
+        if (state.fsLyricsOpen) {
+          if (state.settings.lwTextOnlyFs) releaseCanvas("fsVisualizerCanvas");
+          else drawSimpleLwBars("fsVisualizerCanvas", cachedAccentRgb1, 0.25, now);
+        } else if (state.npOpen && (mode === "player" || mode === "both")) {
+          drawSimpleLwBars("npVisualizerCanvas", cachedAccentRgb1, 0.22, now);
+        } else if (!state.npOpen && (mode === "background" || mode === "both")) {
+          drawSimpleLwBars("bgVisualizerCanvas", cachedAccentRgb1, 0.18, now);
+        }
+      } else if (state.fsLyricsOpen) {
         drawBarsToCanvas("fsVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.36, now);
       } else if (state.npOpen && (mode === "player" || mode === "both")) {
         drawBarsToCanvas("npVisualizerCanvas", cachedAccentRgb1, cachedAccentRgb2, 0.3, now);
@@ -3993,33 +4203,23 @@ function setAccentColors(c1, c2) {
   syncSystemBarColor(b0r, b0g, b0b);
 }
 
-function resetDefaultAccent() {
+function applyThemeVars(vars, barRgb) {
   const root = document.documentElement.style;
-  root.setProperty("--bg-base", "#0b0d12");
-  root.setProperty("--bg-surface", "#12151e");
-  root.setProperty("--bg-elevated", "#181c28");
-  root.setProperty("--bg-hover", "#202536");
-  root.setProperty("--bg-input", "#0e1118");
-  root.setProperty("--surface-translucent", "rgba(18, 21, 30, 0.88)");
-  root.setProperty("--player-bg", "#0e1017");
+  Object.entries(vars).forEach(([k, v]) => root.setProperty(k, v));
+  if (barRgb) syncSystemBarColor(barRgb[0], barRgb[1], barRgb[2]);
+}
 
-  root.setProperty("--accent", "#8b5cf6");
-  root.setProperty("--accent-hover", "#9f75ff");
-  root.setProperty("--accent-soft", "rgba(139, 92, 246, 0.16)");
-  root.setProperty("--accent-glow", "rgba(167, 139, 250, 0.85)");
-  root.setProperty("--accent-text", "#c4b5fd");
-  root.setProperty("--accent-text-light", "#ddd6fe");
-  root.setProperty("--accent-rgb", "139, 92, 246");
+function resetDefaultAccent() {
   cachedAccentRgb1 = "139, 92, 246";
-
-  root.setProperty("--accent-2", "#06b6d4");
-  root.setProperty("--accent2", "#06b6d4");
-  root.setProperty("--accent2-soft", "rgba(6, 182, 212, 0.16)");
-  root.setProperty("--accent2-text", "#67e8f9");
-  root.setProperty("--accent2-rgb", "6, 182, 212");
   cachedAccentRgb2 = "6, 182, 212";
   lastAppliedColorKey = "default";
-  syncSystemBarColor(11, 13, 18);
+  applyThemeVars({
+    "--bg-base": "#0b0d12", "--bg-surface": "#12151e", "--bg-elevated": "#181c28", "--bg-hover": "#202536",
+    "--bg-input": "#0e1118", "--surface-translucent": "rgba(18, 21, 30, 0.88)", "--player-bg": "#0e1017",
+    "--accent": "#8b5cf6", "--accent-hover": "#9f75ff", "--accent-soft": "rgba(139, 92, 246, 0.16)", "--accent-glow": "rgba(167, 139, 250, 0.85)",
+    "--accent-text": "#c4b5fd", "--accent-text-light": "#ddd6fe", "--accent-rgb": cachedAccentRgb1,
+    "--accent-2": "#06b6d4", "--accent2": "#06b6d4", "--accent2-soft": "rgba(6, 182, 212, 0.16)", "--accent2-text": "#67e8f9", "--accent2-rgb": cachedAccentRgb2,
+  }, [11, 13, 18]);
 }
 
 const dynamicColorCache = new Map();
@@ -4149,61 +4349,71 @@ function getGradientPickerSong() {
   return state.songs.find((s) => s.coverFile) || cur || null;
 }
 
+function isGradPickerVisible() {
+  return state.activeTab === "Settings" || Boolean($("fsGradPopover")?.classList.contains("open"));
+}
+
 function updateGradientPickerSlotsUI() {
-  const d1 = $("gradSlot1Dot"), d2 = $("gradSlot2Dot"), bar = $("gradPreviewBar");
-  if (!d1 || !d2 || !bar) return;
   const c1 = gradPickerDraft[0] || [139, 92, 246];
   const c2 = gradPickerDraft[1] || [6, 182, 212];
-  d1.style.background = rgbStr(c1);
-  d2.style.background = rgbStr(c2);
-  bar.style.background = `linear-gradient(90deg, ${rgbStr(c1)}, ${rgbStr(c2)})`;
-  $("gradSlot1").classList.toggle("active", gradPickerActiveSlot === 0);
-  $("gradSlot2").classList.toggle("active", gradPickerActiveSlot === 1);
-
-  const sw = $("coverPaletteSwatches");
-  if (sw) {
-    sw.querySelectorAll(".palette-swatch").forEach((el, idx) => {
-      const col = gradPickerPalette[idx];
-      const is1 = col && rgbEqual(col, c1);
-      const is2 = col && rgbEqual(col, c2);
-      el.classList.toggle("selected-1", Boolean(is1));
-      el.classList.toggle("selected-2", Boolean(is2));
-      const numEl = el.querySelector(".palette-swatch-num");
-      if (numEl) numEl.textContent = is1 && is2 ? "1·2" : (is1 ? "1" : (is2 ? "2" : ""));
-    });
-  }
-
+  const gradBg = `linear-gradient(90deg, ${rgbStr(c1)}, ${rgbStr(c2)})`;
   const song = getGradientPickerSong();
   const hasSongCustom = Boolean(song && state.settings.songGradients && state.settings.songGradients[song.id]);
   const isGlobal = state.settings.customGradientMode === "global" && Array.isArray(state.settings.customGradient);
-  const badge = $("coverGradModeBadge");
-  if (badge) {
-    badge.textContent = hasSongCustom ? "Vlastní (skladba)" : (isGlobal ? "Vlastní (appka)" : "Automaticky");
-  }
+  const badgeText = hasSongCustom ? "Vlastní (skladba)" : (isGlobal ? "Vlastní (appka)" : "Automaticky");
+
+  [
+    ["gradSlot1Dot", "gradSlot2Dot", "gradPreviewBar", "gradSlot1", "gradSlot2", "coverPaletteSwatches", "coverGradModeBadge"],
+    ["fsGradSlot1Dot", "fsGradSlot2Dot", "fsGradPreviewBar", "fsGradSlot1", "fsGradSlot2", "fsCoverPaletteSwatches", "fsCoverGradModeBadge"],
+  ].forEach(([d1Id, d2Id, barId, s1Id, s2Id, swId, badgeId]) => {
+    const d1 = $(d1Id), d2 = $(d2Id), bar = $(barId);
+    if (d1) d1.style.background = rgbStr(c1);
+    if (d2) d2.style.background = rgbStr(c2);
+    if (bar) bar.style.background = gradBg;
+    $(s1Id)?.classList.toggle("active", gradPickerActiveSlot === 0);
+    $(s2Id)?.classList.toggle("active", gradPickerActiveSlot === 1);
+
+    const sw = $(swId);
+    if (sw) {
+      sw.querySelectorAll(".palette-swatch").forEach((el, idx) => {
+        const col = gradPickerPalette[idx];
+        const is1 = col && rgbEqual(col, c1);
+        const is2 = col && rgbEqual(col, c2);
+        el.classList.toggle("selected-1", Boolean(is1));
+        el.classList.toggle("selected-2", Boolean(is2));
+        const numEl = el.querySelector(".palette-swatch-num");
+        if (numEl) numEl.textContent = is1 && is2 ? "1·2" : (is1 ? "1" : (is2 ? "2" : ""));
+      });
+    }
+    if ($(badgeId)) $(badgeId).textContent = badgeText;
+  });
 }
 
 function renderCoverGradientPicker() {
-  const card = $("coverGradientCard");
-  if (!card) return;
+  if (!$("coverGradientCard") && !$("fsGradPopover")) return;
   const song = getGradientPickerSong();
   const thumb = $("coverGradThumb");
   const titleEl = $("coverGradSongTitle");
   const subEl = $("coverGradSongSub");
   const swGrid = $("coverPaletteSwatches");
+  const fsSwGrid = $("fsCoverPaletteSwatches");
 
   if (!song || !song.coverFile) {
-    thumb.innerHTML = ICONS.music(18);
-    titleEl.textContent = "Žádná skladba s obalem";
-    subEl.textContent = "Pusť písničku s coverem pro výběr barev";
-    swGrid.innerHTML = "";
+    if (thumb) thumb.innerHTML = ICONS.music(18);
+    if (titleEl) titleEl.textContent = "Žádná skladba s obalem";
+    if (subEl) subEl.textContent = "Pusť písničku s coverem pro výběr barev";
+    if (swGrid) swGrid.innerHTML = "";
+    if (fsSwGrid) fsSwGrid.innerHTML = "";
+    if ($("fsGradEmptyMsg")) $("fsGradEmptyMsg").style.display = "block";
     gradPickerPalette = [];
     updateGradientPickerSlotsUI();
     return;
   }
 
-  thumb.innerHTML = renderCoverHtml(song, 16);
-  titleEl.textContent = song.title || "Bez názvu";
-  subEl.textContent = song.artist || "Vyber 2 barvy z obalu níže";
+  if ($("fsGradEmptyMsg")) $("fsGradEmptyMsg").style.display = "none";
+  if (thumb) thumb.innerHTML = renderCoverHtml(song, 16);
+  if (titleEl) titleEl.textContent = song.title || "Bez názvu";
+  if (subEl) subEl.textContent = song.artist || "Vyber 2 barvy z obalu níže";
 
   const savedSong = state.settings.songGradients && state.settings.songGradients[song.id];
   const savedGlobal = state.settings.customGradientMode === "global" && Array.isArray(state.settings.customGradient)
@@ -4221,46 +4431,63 @@ function renderCoverGradientPicker() {
     } else if (palette.length === 1) {
       gradPickerDraft = [palette[0], palette[0]];
     }
-    swGrid.innerHTML = palette.map((rgb, idx) => `
+    const swHtml = palette.map((rgb, idx) => `
       <button type="button" class="palette-swatch" data-swatch-idx="${idx}" style="background:${rgbStr(rgb)};" title="Barva ${idx + 1}">
         <span class="palette-swatch-num"></span>
       </button>
     `).join("");
+    if (swGrid) swGrid.innerHTML = swHtml;
+    if (fsSwGrid) fsSwGrid.innerHTML = swHtml;
     updateGradientPickerSlotsUI();
   });
 }
 
+function pickAccentPairFromPalette(palette) {
+  if (!palette || !palette.length) return null;
+  const p1 = palette[0];
+  if (palette.length === 1) return [p1, p1];
+  const [h1] = rgbToHsl(p1[0], p1[1], p1[2]);
+  let p2 = palette[1];
+  for (const minDeg of [40, 20, 0]) {
+    let bestCand = null, bestScore = -1;
+    for (let i = 1; i < palette.length; i++) {
+      const cand = palette[i];
+      const [hc, sc] = rgbToHsl(cand[0], cand[1], cand[2]);
+      const dist = hueDistance(h1, hc);
+      if (dist >= minDeg / 360) {
+        const score = (0.4 + dist) * (0.4 + sc);
+        if (score > bestScore) { bestScore = score; bestCand = cand; }
+      }
+    }
+    if (bestCand) { p2 = bestCand; break; }
+  }
+  return [p1, p2];
+}
+
+function allowCoverColors() {
+  return !state.settings.lightweightMode || Boolean(state.settings.lwStaticColors);
+}
+
 function applyDynamicColor(song) {
   const mode = state.settings.themeMode || (state.settings.dynamicColor === false ? "dark" : "color-dynamic-dark");
-  if (state.settings.lightweightMode || mode !== "color-dynamic-dark") {
+  if (!allowCoverColors() || mode !== "color-dynamic-dark") {
     if (lastAppliedColorKey !== "default") resetDefaultAccent();
     return;
   }
-
-  // 1. Per-song saved custom 2-color gradient
   const songGrad = song && state.settings.songGradients && state.settings.songGradients[song.id];
   if (Array.isArray(songGrad) && songGrad.length === 2 && Array.isArray(songGrad[0]) && Array.isArray(songGrad[1])) {
     const key = `songgrad:${song.id}:${songGrad[0].join(",")}|${songGrad[1].join(",")}`;
-    if (lastAppliedColorKey !== key) {
-      lastAppliedColorKey = key;
-      setAccentColors(songGrad[0], songGrad[1]);
-    }
-    if (state.activeTab === "Settings") renderCoverGradientPicker();
+    if (lastAppliedColorKey !== key) { lastAppliedColorKey = key; setAccentColors(songGrad[0], songGrad[1]); }
+    if (isGradPickerVisible()) renderCoverGradientPicker();
     return;
   }
-
-  // 2. Global saved custom 2-color gradient for the whole app when playing music
   if (state.settings.customGradientMode === "global" && Array.isArray(state.settings.customGradient) && state.settings.customGradient.length === 2) {
     const cg = state.settings.customGradient;
     const key = `globalgrad:${cg[0].join(",")}|${cg[1].join(",")}`;
-    if (lastAppliedColorKey !== key) {
-      lastAppliedColorKey = key;
-      setAccentColors(cg[0], cg[1]);
-    }
-    if (state.activeTab === "Settings") renderCoverGradientPicker();
+    if (lastAppliedColorKey !== key) { lastAppliedColorKey = key; setAccentColors(cg[0], cg[1]); }
+    if (isGradPickerVisible()) renderCoverGradientPicker();
     return;
   }
-
   if (!song || !song.coverFile) {
     if (lastAppliedColorKey !== "default") resetDefaultAccent();
     return;
@@ -4271,81 +4498,17 @@ function applyDynamicColor(song) {
   if (cached) {
     lastAppliedColorKey = srcKey;
     setAccentColors(cached[0], cached[1]);
-    if (state.activeTab === "Settings") renderCoverGradientPicker();
+    if (isGradPickerVisible()) renderCoverGradientPicker();
     return;
   }
-  const img = new Image();
-  img.crossOrigin = "anonymous";
-  img.onload = () => {
-    try {
-      const c = document.createElement("canvas");
-      c.width = 32; c.height = 32;
-      const ctx = c.getContext("2d", { willReadFrequently: true });
-      ctx.drawImage(img, 0, 0, 32, 32);
-      const data = ctx.getImageData(0, 0, 32, 32).data;
-
-      const buckets = Array.from({ length: 18 }, () => ({ weight: 0, count: 0, r: 0, g: 0, b: 0 }));
-      const neutral = { count: 0, r: 0, g: 0, b: 0 };
-
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i], g = data[i + 1], b = data[i + 2], a = data[i + 3];
-        if (a < 180) continue;
-        const [h, s, l] = rgbToHsl(r, g, b);
-        if (l < 0.08 || l > 0.94) continue;
-        if (s < 0.12) {
-          neutral.count++; neutral.r += r; neutral.g += g; neutral.b += b;
-          continue;
-        }
-        const idx = Math.floor(h * 18) % 18;
-        const w = s * (1 - Math.abs(l - 0.52));
-        buckets[idx].weight += w; buckets[idx].count++;
-        buckets[idx].r += r * w; buckets[idx].g += g * w; buckets[idx].b += b * w;
-      }
-
-      const ranked = buckets
-        .map((bk) => ({ weight: bk.weight, count: bk.count, rgb: bk.weight > 0 ? [bk.r / bk.weight, bk.g / bk.weight, bk.b / bk.weight] : null }))
-        .filter((x) => x.count >= 2 && x.weight > 0.05)
-        .sort((a, b) => b.weight - a.weight);
-
-      if (!ranked.length) {
-        if (neutral.count > 0) {
-          const avg = [neutral.r / neutral.count, neutral.g / neutral.count, neutral.b / neutral.count];
-          cacheDynamicColor(srcKey, avg, avg);
-          lastAppliedColorKey = srcKey;
-          setAccentColors(avg, avg);
-        } else resetDefaultAccent();
-        return;
-      }
-
-      const primary = ranked[0].rgb;
-      const [h1] = rgbToHsl(primary[0], primary[1], primary[2]);
-      let secondary = null;
-      for (const minDeg of [40, 20, 0]) {
-        let bestCand = null, bestScore = -1;
-        for (let i = 1; i < ranked.length; i++) {
-          const cand = ranked[i].rgb;
-          const [hc] = rgbToHsl(cand[0], cand[1], cand[2]);
-          const dist = hueDistance(h1, hc);
-          if (dist >= minDeg / 360) {
-            const score = ranked[i].weight * (0.4 + dist);
-            if (score > bestScore) { bestScore = score; bestCand = cand; }
-          }
-        }
-        if (bestCand) { secondary = bestCand; break; }
-      }
-      if (!secondary) {
-        secondary = neutral.count >= 10
-          ? [neutral.r / neutral.count, neutral.g / neutral.count, neutral.b / neutral.count]
-          : primary;
-      }
-      cacheDynamicColor(srcKey, primary, secondary);
-      lastAppliedColorKey = srcKey;
-      setAccentColors(primary, secondary);
-      if (state.activeTab === "Settings") renderCoverGradientPicker();
-    } catch { resetDefaultAccent(); }
-  };
-  img.onerror = resetDefaultAccent;
-  img.src = srcKey;
+  extractCoverPalette(song, (palette) => {
+    const pair = pickAccentPairFromPalette(palette);
+    if (!pair) { resetDefaultAccent(); return; }
+    cacheDynamicColor(srcKey, pair[0], pair[1]);
+    lastAppliedColorKey = srcKey;
+    setAccentColors(pair[0], pair[1]);
+    if (isGradPickerVisible()) renderCoverGradientPicker();
+  });
 }
 
 // ===================== WEB MEDIA SESSION (BROWSER FALLBACK) =====================
@@ -4355,7 +4518,7 @@ function updateMediaSession(songOverride = null) {
   if (!state.settings.mediaSession) { navigator.mediaSession.metadata = null; return; }
   const song = songOverride || getSongById(state.playingId);
   if (!song) return;
-  const artwork = song.coverFile && !state.settings.lightweightMode
+  const artwork = song.coverFile && showCovers()
     ? [{ src: new URL(song.coverFile, location.origin).href, sizes: "512x512", type: "image/jpeg" }]
     : [];
   navigator.mediaSession.metadata = new MediaMetadata({
@@ -5156,43 +5319,123 @@ function applyAmoledBlack() {
   document.body.classList.toggle("amoled-black", Boolean(state.settings.amoledBlack));
 }
 
+function formatBytesMb(bytes) {
+  const b = Math.max(0, Number(bytes) || 0);
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function renderStorageInfoUI(d) {
+  if (!d) return;
+  if ($("storageSizeBadge")) $("storageSizeBadge").textContent = formatBytesMb(d.totalBytes);
+  const orphTxt = d.orphanCount > 0
+    ? `${d.orphanCount} osiřelých souborů (${formatBytesMb(d.orphanBytes)} k uvolnění)`
+    : "Žádné osiřelé soubory";
+  if ($("storageDetailDesc")) {
+    $("storageDetailDesc").textContent = `Audio: ${formatBytesMb(d.audioBytes)} • Covery: ${formatBytesMb(d.coverBytes)} • ${orphTxt}`;
+  }
+  const btn = $("cleanupStorageBtn");
+  if (btn) btn.disabled = d.orphanCount === 0;
+}
+
+async function refreshStorageInfo() {
+  if (!state.serverAvailable) return;
+  try {
+    const res = await fetch("/api/storage-info");
+    if (res.ok) renderStorageInfoUI(await res.json());
+  } catch {}
+}
+
+async function runStorageCleanup() {
+  if (!state.serverAvailable) { showToast("Údržba úložiště vyžaduje lokální server.", true); return; }
+  const btn = $("cleanupStorageBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "Čistím..."; }
+  try {
+    const res = await fetch("/api/storage-cleanup", { method: "POST" });
+    const d = await res.json();
+    if (!res.ok) throw new Error(d.error || "Chyba při čištění");
+    renderStorageInfoUI(d);
+    triggerHaptic("medium");
+    if (d.deletedCount > 0) showToast(`Vyčištěno ${d.deletedCount} souborů (uvolněno ${formatBytesMb(d.freedBytes)})`);
+    else showToast("Úložiště je čisté — žádné osiřelé soubory");
+  } catch (err) {
+    showToast(err.message || "Chyba při čištění úložiště", true);
+  } finally {
+    if (btn) btn.textContent = "Vyčistit nepoužívané soubory";
+  }
+}
+
 function applyLightweightMode() {
   const lw = Boolean(state.settings.lightweightMode);
+  const staticColors = Boolean(state.settings.lwStaticColors);
+  const viz15 = state.settings.lwVisualizer === "simple15";
+  const textOnlyFs = Boolean(state.settings.lwTextOnlyFs);
   document.body.classList.toggle("lightweight", lw);
+  document.body.classList.toggle("lw-keep-covers", Boolean(state.settings.lwKeepCovers));
+  document.body.classList.toggle("lw-static-colors", staticColors);
+  document.body.classList.toggle("lw-viz-15", viz15);
+  document.body.classList.toggle("lw-text-only-fs", textOnlyFs);
   if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeSetLightweight(lw); } catch {} }
-  // IMPORTANT: Reverb stays 100% enabled and active in Lightweight mode!
+  // IMPORTANT: Reverb & Loudness Normalization stay 100% enabled and active in Lightweight mode!
 
   if (lw) {
+    if (!staticColors) closeFsGradPopover();
     if (rafId) { cancelAnimationFrame(rafId); rafId = null; }
     clearVisualizers();
     ["bgVisualizerCanvas", "npVisualizerCanvas", "fsVisualizerCanvas"].forEach(releaseCanvas);
     if (!USE_NATIVE_AUDIO) updateAudioGraphRouting();
-    resetDefaultAccent();
-    state.translationCache = {};
+    if (staticColors) {
+      lastAppliedColorKey = "";
+      applyDynamicColor(getSongById(state.playingId || state.selectedId));
+    } else {
+      resetDefaultAccent();
+    }
+    if (viz15 && !isAudioPaused() && !state.isBackground) {
+      if (!USE_NATIVE_AUDIO) ensureAudioGraph();
+      startAnimationLoop();
+    }
   } else {
+    vizSizeCache.delete("fsVisualizerCanvas");
+    lastAppliedColorKey = "";
     applyDynamicColor(getSongById(state.playingId || state.selectedId));
     if (!isAudioPaused() && !state.isBackground) {
       if (!USE_NATIVE_AUDIO) ensureAudioGraph();
       startAnimationLoop();
     }
   }
+  if (USE_NATIVE_AUDIO && nativeAudio.playing) { stopNativePoll(); startNativePoll(); }
   applyReverb();
+  applyLoudnessNormalization();
+  syncFsVizLabel();
   renderAllSongLists();
   renderPlayer();
   renderNowPlaying();
-  if (state.fsLyricsOpen) renderFsLyrics(true);
+  if (state.fsLyricsOpen) {
+    renderFsLyrics(true);
+    syncFsActiveLyric(state.activeLyricIdx, true);
+  }
   updateMediaSession();
 }
 
 function syncSettingsControls() {
   const s = state.settings;
   $("setLightweightMode").checked = Boolean(s.lightweightMode);
+  $("setAutoBackgroundLw").checked = s.autoBackgroundLw !== false;
+  $("setLwKeepCovers").checked = Boolean(s.lwKeepCovers);
+  $("setLwStaticColors").checked = Boolean(s.lwStaticColors);
+  $("setLwVisualizerLabel").textContent = optionLabel("lwVisualizer", s.lwVisualizer || "off");
+  $("setLwTextOnlyFs").checked = Boolean(s.lwTextOnlyFs);
   $("setAmoledBlack").checked = Boolean(s.amoledBlack);
   $("setThemeModeLabel").textContent = optionLabel("themeMode", s.themeMode || "color-dynamic-dark");
   $("setVisualizerModeLabel").textContent = optionLabel("visualizerMode", s.visualizerMode || "background");
   $("setVisualizerStyleLabel").textContent = optionLabel("visualizerStyle", s.visualizerStyle || "waves");
   $("setVisualizerFpsLabel").textContent = optionLabel("visualizerFps", String(Number(s.visualizerFps || 30)));
   $("setLyricsFontSizeLabel").textContent = optionLabel("lyricsFontSize", s.lyricsFontSize || "md");
+  $("setLoudnessNormalize").checked = Boolean(s.loudnessNormalize);
+  $("setFsDefaultStyleLabel").textContent = optionLabel("fsDefaultStyle", s.fsDefaultStyle || "lyrics");
+  $("setFsUpNextEnabled").checked = s.fsUpNextEnabled !== false;
+  $("setFsUpNextLeadLabel").textContent = optionLabel("fsUpNextLeadSec", String(Number(s.fsUpNextLeadSec || 18)));
+  if ($("rowFsUpNextLead")) $("rowFsUpNextLead").style.opacity = s.fsUpNextEnabled === false ? "0.48" : "";
   $("setDefaultVolume").value = Number(s.defaultVolume ?? 40);
   $("setDefaultVolLabel").textContent = `${Number(s.defaultVolume ?? 40)}%`;
   $("setSkipSecondsLabel").textContent = optionLabel("skipSeconds", String(Number(s.skipSeconds || 5)));
@@ -5234,11 +5477,11 @@ function applyInitialSettings() {
 
   state.pitchSemitones = s.rememberAudioFx ? Number(s.lastPitch || 0) : 0;
   state.reverbPercent = s.rememberAudioFx ? Number(s.lastReverb || 0) : 0;
-  state.audio8D = s.rememberAudioFx ? Boolean(s.lastAudio8D) : false;
   applyPitchRate();
   applyReverb();
   applyPlayerStyle();
   applyFsStyle();
+  syncFsVizLabel();
 
   state.shuffle = s.rememberPlaybackModes ? Boolean(s.lastShuffle) : false;
   state.repeatMode = s.rememberPlaybackModes && ["off", "all", "one"].includes(s.lastRepeat) ? s.lastRepeat : "off";
@@ -5264,6 +5507,78 @@ function persistPlaybackPosition(force = false) {
   state.settings.lastSongTime = Math.floor(getAudioTime() || 0);
   try { localStorage.setItem("songapp_mobile_settings", JSON.stringify(state.settings)); } catch {}
   if (force) saveSettings(true);
+}
+
+// ===================== UI SESSION PERSISTENCE =====================
+const UI_SESSION_KEY = "pulse_mobile_ui_session";
+let uiSessionReady = false;
+
+function captureUiSession() {
+  let activeSheet = null;
+  if ($("statsSheet")?.classList.contains("open")) activeSheet = "stats";
+  else if ($("syncSheet")?.classList.contains("open")) activeSheet = "sync";
+  else if ($("patchNotesSheet")?.classList.contains("open")) activeSheet = "patchNotes";
+  else if (document.getElementById("lyricCardSheet")?.classList.contains("open")) activeSheet = "lyricCard";
+  return {
+    activeTab: state.activeTab || "Library",
+    activePlaylistId: state.activePlaylistId || null,
+    selectedId: state.selectedId || null,
+    playingId: state.playingId || null,
+    npOpen: Boolean(state.npOpen),
+    npTab: state.npTab || "player",
+    fsLyricsOpen: Boolean(state.fsLyricsOpen),
+    fsStyle: state.settings.fsStyle || "lyrics",
+    fsGradOpen: Boolean($("fsGradPopover")?.classList.contains("open")),
+    activeSheet,
+    statsTab: state.statsActiveTab || "overview",
+  };
+}
+
+function saveUiSession() {
+  if (!uiSessionReady) return;
+  try { localStorage.setItem(UI_SESSION_KEY, JSON.stringify(captureUiSession())); } catch {}
+}
+
+function restoreUiSession() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(UI_SESSION_KEY) || "null"); } catch {}
+  if (!s || typeof s !== "object") return;
+  if (s.statsTab) state.statsActiveTab = s.statsTab;
+  if (["Library", "Playlists", "Settings"].includes(s.activeTab) && s.activeTab !== state.activeTab) {
+    switchTab(s.activeTab);
+  }
+  if (s.activeTab === "Playlists" && s.activePlaylistId && state.playlists.some((p) => p.id === s.activePlaylistId)) {
+    openPlaylistDetail(s.activePlaylistId);
+  }
+  if (!state.selectedId && s.selectedId && getSongById(s.selectedId)) {
+    state.selectedId = s.selectedId;
+  } else if (!state.selectedId && s.playingId && getSongById(s.playingId)) {
+    state.selectedId = s.playingId;
+  }
+  const song = getSongById(state.playingId || state.selectedId);
+  if (song) {
+    applyDynamicColor(song);
+    renderPlayer();
+  }
+  if (s.npOpen && song) {
+    openNowPlaying(s.npTab || "player");
+  }
+  if (s.fsLyricsOpen && song) {
+    openFsLyrics(s.fsStyle || state.settings.fsDefaultStyle || "lyrics");
+    if (s.fsGradOpen && allowCoverColors()) {
+      $("fsGradPopover")?.classList.add("open");
+      $("fsColorsBtn")?.classList.add("active");
+      renderCoverGradientPicker();
+    }
+  } else if (s.activeSheet === "stats") {
+    openStatsSheet();
+  } else if (s.activeSheet === "sync") {
+    openSyncSheet();
+  } else if (s.activeSheet === "patchNotes") {
+    openPatchNotes();
+  } else if (s.activeSheet === "lyricCard" && song && window.pulseFun?.openLyricCard) {
+    window.pulseFun.openLyricCard(song);
+  }
 }
 
 // ===================== LOAD INITIAL DATA =====================
@@ -5363,6 +5678,11 @@ async function loadAppData() {
       renderNowPlaying();
     }
   }
+
+  restoreUiSession();
+  uiSessionReady = true;
+  observeUiSessionTargets();
+  saveUiSession();
 
   // Smoothly dismiss launch animation once ready
   setTimeout(dismissLaunchSplash, 140);
@@ -5719,7 +6039,7 @@ on("statsSheet", "click", (e) => { if (e.target === $("statsSheet")) closeStatsS
 on("shareWrappedBtn", "click", shareWrappedSummary);
 on("statsTabs", "click", (e) => {
   const b = e.target.closest("[data-stats-tab]"); if (!b) return;
-  state.statsActiveTab = b.dataset.statsTab; triggerHaptic("light"); renderStatsSheet();
+  state.statsActiveTab = b.dataset.statsTab; triggerHaptic("light"); renderStatsSheet(); saveUiSession();
 });
 on("statsChartRange", "click", (e) => {
   const b = e.target.closest("[data-range]"); if (!b) return;
@@ -5844,8 +6164,7 @@ on("translateLangTrigger", "click", () => {
     const lang = getSelectedTranslateLang();
     const ck = lang ? getTranslationCacheKey(song, lang) : "";
     state.activeTranslationLang = lang && state.translationCache[ck] ? lang : null;
-    renderLyricsView(song, true);
-    if (state.fsLyricsOpen) renderFsLyrics(true);
+    refreshTranslatedViews(song);
   });
 });
 
@@ -5894,15 +6213,16 @@ on("setVisualizerFpsTrigger", "click", () => {
   });
 });
 
-// Cover-Art Custom 2-Color Gradient Picker
-["gradSlot1", "gradSlot2"].forEach((id) => on(id, "click", (e) => {
+// Cover-Art Custom 2-Color Gradient Picker (Settings + Fullscreen Popover)
+["gradSlot1", "gradSlot2", "fsGradSlot1", "fsGradSlot2"].forEach((id) => on(id, "click", (e) => {
   const btn = e.currentTarget;
   gradPickerActiveSlot = Number(btn.dataset.gradSlot) || 0;
   triggerHaptic("light");
   updateGradientPickerSlotsUI();
 }));
 
-on("coverPaletteSwatches", "click", (e) => {
+function handleCoverPaletteClick(e) {
+  if (!allowCoverColors()) { showToast("Zapni „Ponechat statické barvy“ nebo vypni Lightweight režim.", true); return; }
   const sw = e.target.closest("[data-swatch-idx]");
   if (!sw) return;
   const idx = Number(sw.dataset.swatchIdx);
@@ -5911,10 +6231,8 @@ on("coverPaletteSwatches", "click", (e) => {
   gradPickerDraft[gradPickerActiveSlot] = [...rgb];
   gradPickerActiveSlot = gradPickerActiveSlot === 0 ? 1 : 0;
   triggerHaptic("light");
-  // Live preview immediately!
   lastAppliedColorKey = `preview:${gradPickerDraft[0].join(",")}|${gradPickerDraft[1].join(",")}`;
   setAccentColors(gradPickerDraft[0], gradPickerDraft[1]);
-  // If user is already in custom mode, auto-persist immediately
   const song = getGradientPickerSong();
   if (song && state.settings.songGradients && state.settings.songGradients[song.id]) {
     state.settings.songGradients[song.id] = [gradPickerDraft[0], gradPickerDraft[1]];
@@ -5924,9 +6242,11 @@ on("coverPaletteSwatches", "click", (e) => {
     saveSettings(true);
   }
   updateGradientPickerSlotsUI();
-});
+}
+["coverPaletteSwatches", "fsCoverPaletteSwatches"].forEach((id) => on(id, "click", handleCoverPaletteClick));
 
-on("gradSaveGlobalBtn", "click", () => {
+function handleGradSaveGlobal() {
+  if (!allowCoverColors()) { showToast("Zapni „Ponechat statické barvy“ nebo vypni Lightweight režim.", true); return; }
   const song = getGradientPickerSong();
   state.settings.themeMode = "color-dynamic-dark";
   state.settings.dynamicColor = true;
@@ -5942,9 +6262,10 @@ on("gradSaveGlobalBtn", "click", () => {
   triggerHaptic("medium");
   updateGradientPickerSlotsUI();
   showToast("Vlastní gradient uložen pro celou aplikaci");
-});
+}
 
-on("gradSaveSongBtn", "click", () => {
+function handleGradSaveSong() {
+  if (!allowCoverColors()) { showToast("Zapni „Ponechat statické barvy“ nebo vypni Lightweight režim.", true); return; }
   const song = getGradientPickerSong();
   if (!song) { showToast("Nejprve vyber písničku s obalem.", true); return; }
   state.settings.themeMode = "color-dynamic-dark";
@@ -5960,9 +6281,9 @@ on("gradSaveSongBtn", "click", () => {
   triggerHaptic("medium");
   updateGradientPickerSlotsUI();
   showToast(`Gradient uložen pro „${song.title}“`);
-});
+}
 
-on("gradResetAutoBtn", "click", () => {
+function handleGradResetAuto() {
   const song = getGradientPickerSong();
   state.settings.customGradientMode = "auto";
   state.settings.customGradient = null;
@@ -5975,6 +6296,28 @@ on("gradResetAutoBtn", "click", () => {
   triggerHaptic("light");
   renderCoverGradientPicker();
   showToast("Gradient vrácen na automatický podle cover artu");
+}
+
+["gradSaveGlobalBtn", "fsGradSaveGlobalBtn"].forEach((id) => on(id, "click", handleGradSaveGlobal));
+["gradSaveSongBtn", "fsGradSaveSongBtn"].forEach((id) => on(id, "click", handleGradSaveSong));
+["gradResetAutoBtn", "fsGradResetAutoBtn"].forEach((id) => on(id, "click", handleGradResetAuto));
+
+on("fsColorsBtn", "click", (e) => {
+  e.stopPropagation();
+  if (!allowCoverColors()) { showToast("Dynamické barvy z coveru jsou v Lightweight režimu vypnuté."); return; }
+  const pop = $("fsGradPopover");
+  if (!pop) return;
+  const openNext = !pop.classList.contains("open");
+  pop.classList.toggle("open", openNext);
+  $("fsColorsBtn")?.classList.toggle("active", openNext);
+  triggerHaptic("light");
+  if (openNext) renderCoverGradientPicker();
+});
+on("fsGradCloseBtn", "click", () => { triggerHaptic("light"); closeFsGradPopover(); });
+document.addEventListener("click", (e) => {
+  if ($("fsGradPopover")?.classList.contains("open") && !e.target.closest("#fsGradPopover") && !e.target.closest("#fsColorsBtn")) {
+    closeFsGradPopover();
+  }
 });
 
 on("setLyricsFontSizeTrigger", "click", () => {
@@ -6187,8 +6530,8 @@ on("queueSheetBody", "click", (e) => {
     togglePlaySong(id);
   }
 });
-["openFsLyricsBtn", "npFsLyricsBtn2"].forEach((id) => on(id, "click", openFsLyrics));
-on("exitFsLyricsBtn", "click", closeFsLyrics);
+["openFsLyricsBtn", "npFsLyricsBtn2"].forEach((id) => on(id, "click", () => openFsLyrics()));
+["exitFsLyricsBtn", "fsTextOnlyExitBtn"].forEach((id) => on(id, "click", closeFsLyrics));
 
 // Transport, FX, Seek, Volume
 ["playPauseBtn", "fsPlayPauseBtn"].forEach((id) => on(id, "click", () => {
@@ -6204,6 +6547,28 @@ on("exitFsLyricsBtn", "click", closeFsLyrics);
 }));
 ["prevBtn", "fsPrevBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); playAdjacent(-1); }));
 ["nextBtn", "fsNextBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); playAdjacent(1); }));
+on("fsUpNextDismissBtn", "click", (e) => {
+  e.stopPropagation();
+  triggerHaptic("light");
+  fsUpNextDismissedSongId = state.playingId;
+  $("fsUpNextCard")?.classList.remove("visible");
+});
+on("fsUpNextCard", "click", (e) => {
+  if (e.target.closest("#fsUpNextDismissBtn")) return;
+  triggerHaptic("light");
+  $("fsUpNextCard")?.classList.remove("visible");
+  if ($("fsUpNextCard")?.dataset.repeatOne === "1") {
+    if (USE_NATIVE_AUDIO) {
+      nativeAudio.currentTime = 0;
+      try { window.AndroidApp.nativeSeekTo(0); if (isAudioPaused()) window.AndroidApp.nativePlay(); } catch {}
+    } else {
+      audioEl.currentTime = 0;
+      audioEl.play().catch(() => {});
+    }
+  } else {
+    playAdjacent(1);
+  }
+});
 on("shuffleBtn", "click", () => {
   state.shuffle = !state.shuffle;
   state.shufflePreview = [];
@@ -6252,8 +6617,6 @@ on("repeatBtn", "click", () => {
 ["pitchResetBtn", "fsPitchResetBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); setPitch(0); }));
 ["reverbBar", "fsReverbBar"].forEach((id) => on(id, "input", (e) => setReverb(e.target.value)));
 ["reverbResetBtn", "fsReverbResetBtn"].forEach((id) => on(id, "click", () => { triggerHaptic("light"); setReverb(0); }));
-on("audio8dToggle", "change", (e) => { triggerHaptic("light"); setAudio8D(e.target.checked); });
-on("fsAudio8dBtn", "click", () => { triggerHaptic("light"); setAudio8D(!state.audio8D); });
 on("npStyleToggleBtn", "click", () => {
   triggerHaptic("light");
   state.settings.playerStyle = state.settings.playerStyle === "vinyl" ? "classic" : "vinyl";
@@ -6274,6 +6637,50 @@ on("fsStyleTabs", "click", (e) => {
   const saved = localStorage.getItem("pulse_fs_dock_collapsed");
   dock.classList.toggle("collapsed", saved === null ? true : saved === "1");
 })();
+function syncFsVizLabel() {
+  const lbl = $("fsVizStyleLabel");
+  if (!lbl) return;
+  if (state.settings.lightweightMode) {
+    lbl.textContent = isLwSimpleVizActive() ? "LW: 15 FPS" : "Pozadí: LW";
+    return;
+  }
+  if ((state.settings.visualizerMode || "background") === "off") {
+    lbl.textContent = "Pozadí: Vyp.";
+    return;
+  }
+  const full = optionLabel("visualizerStyle", state.settings.visualizerStyle || "waves");
+  lbl.textContent = full.replace(/\s*\([^)]*\)/g, "");
+}
+
+on("fsVizStyleBtn", "click", () => {
+  triggerHaptic("light");
+  if (state.settings.lightweightMode) { showToast("Animace pozadí jsou v Lightweight režimu vypnuté."); return; }
+  const isOff = (state.settings.visualizerMode || "background") === "off";
+  const curVal = isOff ? "__off__" : (state.settings.visualizerStyle || "waves");
+  const opts = [
+    { value: "__off__", label: "Vypnuto", sub: "Bez animace na pozadí" },
+    ...SELECT_OPTIONS.visualizerStyle,
+  ];
+  openCustomSelect("Styl animace pozadí", opts, curVal, (val) => {
+    if (val === "__off__") {
+      state.settings.visualizerMode = "off";
+      $("setVisualizerModeLabel").textContent = optionLabel("visualizerMode", "off");
+      clearVisualizers();
+    } else {
+      if ((state.settings.visualizerMode || "background") === "off") {
+        state.settings.visualizerMode = "background";
+        $("setVisualizerModeLabel").textContent = optionLabel("visualizerMode", "background");
+      }
+      state.settings.visualizerStyle = val;
+      $("setVisualizerStyleLabel").textContent = optionLabel("visualizerStyle", val);
+      clearVisualizers();
+      if (!isAudioPaused()) { if (!USE_NATIVE_AUDIO) ensureAudioGraph(); startAnimationLoop(); }
+    }
+    syncFsVizLabel();
+    saveSettings(true);
+  });
+});
+
 on("fsDockToggleBtn", "click", () => {
   const dock = $("fsSideDock");
   if (!dock) return;
@@ -6295,13 +6702,13 @@ on("fsTranslateBtn", "click", async () => {
   const showingNow = Boolean(state.translationCache[ck] && state.activeTranslationLang === lang && state.translationMode !== "original");
   if (showingNow) {
     state.translationMode = "original";
-    renderLyricsView(song, true); renderFsLyrics(true);
+    refreshTranslatedViews(song);
     return;
   }
   if (state.translationCache[ck]) {
     state.activeTranslationLang = lang;
     state.translationMode = state.settings.defaultTranslationMode === "original" ? "both" : (state.settings.defaultTranslationMode || "both");
-    renderLyricsView(song, true); renderFsLyrics(true);
+    refreshTranslatedViews(song);
     return;
   }
   const btn = $("fsTranslateBtn"), lbl = $("fsTranslateLabel");
@@ -6313,8 +6720,8 @@ on("fsTranslateBtn", "click", async () => {
       state.translationCache[ck] = full;
       state.activeTranslationLang = lang;
       state.translationMode = state.settings.defaultTranslationMode === "original" ? "both" : (state.settings.defaultTranslationMode || "both");
-      renderLyricsView(song, true); renderFsLyrics(true);
-      showToast("Lyrics přeloženy");
+      refreshTranslatedViews(song);
+      showToast("Lyrics i název přeloženy");
     }
   } catch (err) {
     showToast(err.message || "Chyba při překladu", true);
@@ -6404,19 +6811,19 @@ on("translateModes", "click", (e) => {
   if (!b) return;
   state.translationMode = b.dataset.trMode;
   const song = getSongById(state.playingId || state.selectedId);
-  if (song) renderLyricsView(song, true);
-  if (state.fsLyricsOpen) renderFsLyrics(true);
+  if (song) refreshTranslatedViews(song);
 });
 
 function seekToLyricIndex(idx) {
   const song = getSongById(state.playingId || state.selectedId);
-  if (!song || !song.audioFile || !state.parsedLyrics) return;
-  const line = state.parsedLyrics.lines[idx];
+  if (!song || !song.audioFile || !song.lyrics?.trim()) return;
+  const parsed = state.parsedLyrics && state.selectedId === song.id ? state.parsedLyrics : parseLyrics(song.lyrics);
+  const line = parsed?.lines?.[idx];
   let targetTime = null;
   const dur = getAudioDuration();
-  if (state.parsedLyrics.mode === "lrc" && line && line.time !== null) targetTime = line.time;
+  if (parsed.mode === "lrc" && line && line.time !== null && line.time !== undefined) targetTime = line.time;
   else if (dur > 0) {
-    const auto = computeAutoTimes(state.parsedLyrics.lines, dur);
+    const auto = computeAutoTimes(parsed.lines, dur);
     if (auto && auto[idx] !== undefined) targetTime = auto[idx];
   }
   if (targetTime !== null) {
@@ -6495,6 +6902,10 @@ on("detailLyrics", "click", (e) => {
 on("fsLyricsContent", "click", (e) => {
   if ($("fsLyricsContent")._wasLongPress?.()) return;
   const el = e.target.closest(".fs-lyric-line[data-fs-idx]");
+  if (el) seekToLyricIndex(Number(el.dataset.fsIdx));
+});
+on("fsLiveLyricBox", "click", (e) => {
+  const el = e.target.closest("[data-fs-idx]");
   if (el) seekToLyricIndex(Number(el.dataset.fsIdx));
 });
 
@@ -6631,6 +7042,53 @@ bindSetting("setLightweightMode", "lightweightMode", {
     showToast(v ? "Lightweight režim zapnut" : "Lightweight režim vypnut");
   },
 });
+bindSetting("setAutoBackgroundLw", "autoBackgroundLw");
+bindSetting("setLwKeepCovers", "lwKeepCovers", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
+bindSetting("setLwStaticColors", "lwStaticColors", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
+bindSetting("setLwTextOnlyFs", "lwTextOnlyFs", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
+bindSetting("setLoudnessNormalize", "loudnessNormalize", {
+  onUpdate: (v) => {
+    triggerHaptic("light");
+    if (!USE_NATIVE_AUDIO) {
+      if (v) ensureAudioGraph();
+      else updateAudioGraphRouting();
+      applyLoudnessNormalization();
+    }
+    showToast(v ? "Normalizace hlasitosti zapnuta" : "Normalizace hlasitosti vypnuta");
+  },
+});
+bindSetting("setFsUpNextEnabled", "fsUpNextEnabled", {
+  onUpdate: (v) => {
+    triggerHaptic("light");
+    if ($("rowFsUpNextLead")) $("rowFsUpNextLead").style.opacity = v ? "" : "0.48";
+    if (!v) $("fsUpNextCard")?.classList.remove("visible");
+  },
+});
+on("setLwVisualizerTrigger", "click", () => {
+  openCustomSelect("Vizualizér v Lightweight režimu", SELECT_OPTIONS.lwVisualizer, state.settings.lwVisualizer || "off", (val) => {
+    state.settings.lwVisualizer = val;
+    $("setLwVisualizerLabel").textContent = optionLabel("lwVisualizer", val);
+    applyLightweightMode();
+    saveSettings(true);
+  });
+});
+on("setFsDefaultStyleTrigger", "click", () => {
+  openCustomSelect("Výchozí styl Fullscreenu", SELECT_OPTIONS.fsDefaultStyle, state.settings.fsDefaultStyle || "lyrics", (val) => {
+    state.settings.fsDefaultStyle = val;
+    $("setFsDefaultStyleLabel").textContent = optionLabel("fsDefaultStyle", val);
+    saveSettings(true);
+    showToast(`Výchozí styl Fullscreenu: ${optionLabel("fsDefaultStyle", val)}`);
+  });
+});
+on("setFsUpNextLeadTrigger", "click", () => {
+  openCustomSelect("Zobrazit „Další ve frontě“ před koncem", SELECT_OPTIONS.fsUpNextLeadSec, String(Number(state.settings.fsUpNextLeadSec || 18)), (val) => {
+    state.settings.fsUpNextLeadSec = Number(val) || 18;
+    $("setFsUpNextLeadLabel").textContent = optionLabel("fsUpNextLeadSec", val);
+    saveSettings(true);
+  });
+});
+on("cleanupStorageBtn", "click", runStorageCleanup);
+on("refreshStorageBtn", "click", () => { triggerHaptic("light"); refreshStorageInfo(); });
 bindSetting("setAmoledBlack", "amoledBlack", {
   onUpdate: (v) => {
     applyAmoledBlack();
@@ -6752,7 +7210,8 @@ audioEl.addEventListener("timeupdate", () => {
   persistPlaybackPosition(false);
   if (state.settings.lightweightMode) {
     const now = performance.now();
-    if (now - lastLwTick < 900) return;
+    const minStep = (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics")) ? 280 : 650;
+    if (now - lastLwTick < minStep) return;
     lastLwTick = now;
   }
   updateSeekbarUI();
@@ -6767,12 +7226,25 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+window.addEventListener("pagehide", saveUiSession);
 window.addEventListener("beforeunload", () => {
+  saveUiSession();
   setAndroidKeepScreenOn(false);
   flushJsListeningTime(true);
   persistPlaybackPosition(true);
   persistShuffleState(true);
   saveSettings(true);
 });
+
+let uiSessionObserved = false;
+function observeUiSessionTargets() {
+  if (uiSessionObserved || typeof MutationObserver === "undefined") return;
+  uiSessionObserved = true;
+  const obs = new MutationObserver(() => saveUiSession());
+  ["fsLyricsOverlay", "fsGradPopover", "nowPlayingSheet", "statsSheet", "syncSheet", "patchNotesSheet", "lyricCardSheet"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) obs.observe(el, { attributes: true, attributeFilter: ["class", "data-fs-style"] });
+  });
+}
 
 loadAppData();

@@ -725,6 +725,7 @@
     song: null,
     lines: [],
     selected: [],
+    isTranslated: false,
     style: "dynamic",
     ratio: "square",
     coverImg: null,
@@ -737,13 +738,23 @@
       return;
     }
     lcard.song = song;
-    lcard.lines = parseLyrics(song.lyrics).lines.filter((l) => !l.isEmpty && l.text.trim()).map((l) => l.text.trim());
+    const trLang = state.activeTranslationLang || (typeof getSelectedTranslateLang === "function" ? getSelectedTranslateLang() : "");
+    const trCached = trLang && typeof getTranslationCacheKey === "function" ? state.translationCache?.[getTranslationCacheKey(song, trLang)] : null;
+    const useTranslated = Boolean(trCached && state.activeTranslationLang === trLang && state.translationMode !== "original");
+    const parsed = parseLyrics(song.lyrics);
+    const entries = [];
+    parsed.lines.forEach((l, i) => {
+      if (l.isEmpty || !l.text.trim()) return;
+      const trLine = useTranslated && trCached[i] ? String(trCached[i]).trim() : "";
+      entries.push({ idx: i, text: trLine || l.text.trim() });
+    });
+    lcard.isTranslated = useTranslated;
+    lcard.lines = entries.map((e) => e.text);
     if (!lcard.lines.length) { showToast("Lyrics jsou prázdné.", true); return; }
 
     let startIdx = 0;
-    if (state.playingId === song.id && state.activeLyricIdx >= 0 && state.parsedLyrics) {
-      const actText = state.parsedLyrics.lines[state.activeLyricIdx]?.text?.trim();
-      const found = lcard.lines.indexOf(actText);
+    if (state.playingId === song.id && state.activeLyricIdx >= 0) {
+      const found = entries.findIndex((e) => e.idx === state.activeLyricIdx);
       if (found >= 0) startIdx = found;
     }
     lcard.selected = [];
@@ -856,10 +867,10 @@
     }
 
     const padX = 96;
-    const headerY = lcard.ratio === "story" ? 240 : 108;
-    const covSize = 148;
+    const headerY = lcard.ratio === "story" ? 230 : 100;
+    const covSize = 196;
     ctx.save();
-    roundRectPath(ctx, padX, headerY, covSize, covSize, 24);
+    roundRectPath(ctx, padX, headerY, covSize, covSize, 28);
     ctx.clip();
     if (lcard.coverImg) {
       ctx.drawImage(lcard.coverImg, padX, headerY, covSize, covSize);
@@ -872,16 +883,22 @@
     }
     ctx.restore();
 
-    const metaX = padX + covSize + 34;
+    const metaX = padX + covSize + 36;
     const metaMaxW = W - metaX - padX;
     ctx.fillStyle = "#ffffff";
-    ctx.font = "800 44px system-ui, -apple-system, Roboto, sans-serif";
+    ctx.font = "800 56px system-ui, -apple-system, Roboto, sans-serif";
     const titleLines = wrapCanvasText(ctx, lcard.song.title || "Bez názvu", metaMaxW).slice(0, 2);
-    titleLines.forEach((tl, idx) => ctx.fillText(tl, metaX, headerY + 56 + idx * 50));
+    const titleLineH = 64;
+    const artistGap = 14;
+    const artistFontH = 40;
+    const metaTotalH = titleLines.length * titleLineH + artistGap + artistFontH;
+    const metaStartY = headerY + Math.max(0, (covSize - metaTotalH) / 2) + 50;
+    titleLines.forEach((tl, idx) => ctx.fillText(tl, metaX, metaStartY + idx * titleLineH));
 
-    ctx.fillStyle = "rgba(255,255,255,0.72)";
-    ctx.font = "600 32px system-ui, -apple-system, Roboto, sans-serif";
-    ctx.fillText(lcard.song.artist || "Neznámý interpret", metaX, headerY + 56 + titleLines.length * 50 + 6);
+    ctx.fillStyle = "rgba(255,255,255,0.78)";
+    ctx.font = "600 40px system-ui, -apple-system, Roboto, sans-serif";
+    const artistText = wrapCanvasText(ctx, lcard.song.artist || "Neznámý interpret", metaMaxW)[0] || "";
+    ctx.fillText(artistText, metaX, metaStartY + (titleLines.length - 1) * titleLineH + artistGap + artistFontH);
 
     const chosen = [...lcard.selected].sort((a, b) => a - b).map((i) => lcard.lines[i]).filter(Boolean);
     const quoteLines = chosen.length ? chosen : [lcard.lines[0]];
@@ -917,11 +934,6 @@
     ctx.fillStyle = "rgba(255,255,255,0.55)";
     ctx.font = "700 28px system-ui, -apple-system, Roboto, sans-serif";
     ctx.fillText("PULSE", padX, footY);
-    if (lcard.song.bpm) {
-      ctx.textAlign = "right";
-      ctx.fillText(`${lcard.song.bpm} BPM`, W - padX, footY);
-      ctx.textAlign = "left";
-    }
   }
 
   async function saveLyricCardPng() {
@@ -952,6 +964,23 @@
     }
   }
 
+  function syncLyricCardUI() {
+    const body = $("lyricCardBody");
+    if (!body) return;
+    const lbl = $("lcardCountLabel");
+    if (lbl) lbl.textContent = `Vyber 1 až 5 řádků (${lcard.selected.length}/5)${lcard.isTranslated ? " · Překlad" : ""}`;
+    body.querySelectorAll("[data-lc-line]").forEach((btn) => {
+      btn.classList.toggle("selected", lcard.selected.includes(Number(btn.dataset.lcLine)));
+    });
+    body.querySelectorAll("[data-lc-style]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.lcStyle === lcard.style);
+    });
+    body.querySelectorAll("[data-lc-ratio]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.lcRatio === lcard.ratio);
+    });
+    drawLyricCardCanvas();
+  }
+
   function renderLyricCardModal() {
     const body = $("lyricCardBody");
     const foot = $("lyricCardFooter");
@@ -978,7 +1007,7 @@
           </div>
         </div>
         <div>
-          <div class="fun-section-label">Vyber 1 až 5 řádků (${lcard.selected.length}/5)</div>
+          <div class="fun-section-label" id="lcardCountLabel">Vyber 1 až 5 řádků (${lcard.selected.length}/5)${lcard.isTranslated ? " · Překlad" : ""}</div>
           <div class="lcard-lines-list">
             ${lcard.lines.map((ln, idx) => `<button type="button" class="lcard-line-btn ${lcard.selected.includes(idx) ? "selected" : ""}" data-lc-line="${idx}">${escapeHtml(ln)}</button>`).join("")}
           </div>
@@ -1005,13 +1034,13 @@
         if (lcard.selected.length >= 5) { showToast("Můžeš vybrat maximálně 5 řádků.", true); return; }
         lcard.selected.push(idx);
       }
-      renderLyricCardModal();
+      syncLyricCardUI();
       return;
     }
     const st = e.target.closest("[data-lc-style]");
-    if (st) { lcard.style = st.dataset.lcStyle; renderLyricCardModal(); return; }
+    if (st) { lcard.style = st.dataset.lcStyle; syncLyricCardUI(); return; }
     const rt = e.target.closest("[data-lc-ratio]");
-    if (rt) { lcard.ratio = rt.dataset.lcRatio; renderLyricCardModal(); return; }
+    if (rt) { lcard.ratio = rt.dataset.lcRatio; syncLyricCardUI(); return; }
   });
 
   // ===================== WIRING & PUBLIC API =====================

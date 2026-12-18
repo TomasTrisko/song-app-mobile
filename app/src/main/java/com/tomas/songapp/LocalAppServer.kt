@@ -722,6 +722,122 @@ class LocalAppServer(private val appContext: Context) {
             sendJson(out, 200, text.ifBlank { "{}" }); return
         }
 
+        // Storage info & safe orphan file cleanup
+        if ((m == "GET" && p == "/api/storage-info") || (m == "POST" && p == "/api/storage-cleanup")) {
+            val isCleanup = (m == "POST")
+            if (isCleanup && (plImportState == "running" || syncState == "running")) {
+                sendError(out, 409, "Počkej na dokončení stahování nebo synchronizace.")
+                return
+            }
+            val songsArr = readSongs()
+            val validIds = HashSet<String>()
+            val refPaths = HashSet<String>()
+            for (i in 0 until songsArr.length()) {
+                val s = songsArr.optJSONObject(i) ?: continue
+                val sid = s.optString("id", "").trim()
+                if (sid.isNotEmpty()) validIds.add(sid.lowercase(Locale.ROOT))
+                for (field in listOf("audioFile", "coverFile")) {
+                    val u = s.optString(field, "").trim()
+                    if (u.isNotEmpty()) {
+                        val rel = u.removePrefix("/").removePrefix("data/").replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
+                        if (rel.isNotEmpty()) refPaths.add(rel)
+                    }
+                }
+            }
+            val nowMs = System.currentTimeMillis()
+            val cutoffMs = nowMs - 60_000L
+            val stageCutoffMs = nowMs - 300_000L
+            var totalBytes = 0L
+            var audioBytes = 0L
+            var coverBytes = 0L
+            var orphanBytes = 0L
+            var orphanCount = 0
+            var freedBytes = 0L
+            var deletedCount = 0
+            val orphanFiles = ArrayList<File>()
+            val orphanDirs = ArrayList<File>()
+            val audioExts = setOf("mp3", "m4a", "wav", "ogg", "flac", "opus", "webm", "aac")
+            val coverExts = setOf("jpg", "jpeg", "png", "webp", "gif")
+
+            if (dataDir.exists() && dataDir.isDirectory) {
+                val topItems = dataDir.listFiles() ?: emptyArray()
+                for (item in topItems) {
+                    if (item.isFile) {
+                        totalBytes += item.length()
+                        continue
+                    }
+                    val dName = item.name
+                    if (dName.equals("translations", ignoreCase = true)) {
+                        item.walkTopDown().filter { it.isFile }.forEach { totalBytes += it.length() }
+                        continue
+                    }
+                    if (dName.equals("_staging", ignoreCase = true)) {
+                        item.walkTopDown().filter { it.isFile }.forEach { sf ->
+                            val len = sf.length()
+                            totalBytes += len
+                            if (sf.lastModified() < stageCutoffMs) {
+                                orphanFiles.add(sf); orphanCount++; orphanBytes += len
+                            }
+                        }
+                        continue
+                    }
+                    val dirFiles = item.walkTopDown().filter { it.isFile }.toList()
+                    val isKnownSong = validIds.contains(dName.lowercase(Locale.ROOT))
+                    val hasRecent = dirFiles.any { it.lastModified() >= cutoffMs }
+                    for (df in dirFiles) {
+                        val len = df.length()
+                        totalBytes += len
+                        val ext = df.extension.lowercase(Locale.ROOT)
+                        if (ext in audioExts) audioBytes += len
+                        else if (ext in coverExts) coverBytes += len
+                        val relKey = df.relativeTo(dataDir).path.replace('\\', '/').lowercase(Locale.ROOT)
+                        val isOrphan = if (!isKnownSong) !hasRecent else (!refPaths.contains(relKey) && df.lastModified() < cutoffMs)
+                        if (isOrphan) {
+                            orphanFiles.add(df); orphanCount++; orphanBytes += len
+                        }
+                    }
+                    if (!isKnownSong && !hasRecent) orphanDirs.add(item)
+                }
+            }
+
+            if (isCleanup) {
+                for (of in orphanFiles) {
+                    val len = of.length()
+                    val ext = of.extension.lowercase(Locale.ROOT)
+                    if (of.delete()) {
+                        deletedCount++; freedBytes += len
+                        totalBytes = maxOf(0L, totalBytes - len)
+                        if (ext in audioExts) audioBytes = maxOf(0L, audioBytes - len)
+                        else if (ext in coverExts) coverBytes = maxOf(0L, coverBytes - len)
+                    }
+                }
+                for (od in orphanDirs) {
+                    try {
+                        if (od.exists() && (od.listFiles()?.isEmpty() == true)) od.delete()
+                    } catch (_: Exception) {}
+                }
+                if (stagingRoot.exists() && stagingRoot.isDirectory) {
+                    stagingRoot.listFiles()?.filter { it.isDirectory }?.forEach { sd ->
+                        try { if (sd.listFiles()?.isEmpty() == true) sd.delete() } catch (_: Exception) {}
+                    }
+                }
+                orphanCount = maxOf(0, orphanCount - deletedCount)
+                orphanBytes = maxOf(0L, orphanBytes - freedBytes)
+            }
+
+            val resp = JSONObject()
+                .put("totalBytes", totalBytes)
+                .put("audioBytes", audioBytes)
+                .put("coverBytes", coverBytes)
+                .put("orphanCount", orphanCount)
+                .put("orphanBytes", orphanBytes)
+                .put("deletedCount", deletedCount)
+                .put("freedBytes", freedBytes)
+                .put("songCount", songsArr.length())
+            sendJson(out, 200, resp.toString())
+            return
+        }
+
         // Find Lyrics (LRCLIB -> NetEase LRC -> Lyrist -> lyrics.ovh)
         if (m == "POST" && p == "/api/find-lyrics") {
             val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
