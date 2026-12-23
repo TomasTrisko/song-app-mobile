@@ -82,13 +82,17 @@ class LocalAppServer(private val appContext: Context) {
     @Volatile private var syncCurrentItem = ""
     @Volatile private var syncDownloaded = 0
     @Volatile private var syncUploaded = 0
+    @Volatile private var syncMetaUpdated = 0
+    @Volatile private var syncRepaired = 0
     @Volatile private var syncFailed = 0
     @Volatile private var syncMergedPlaylists = 0
     @Volatile private var syncError = ""
     @Volatile private var syncSummary = ""
     @Volatile private var syncCancelRequested = false
+    private val syncErrors = java.util.Collections.synchronizedList(ArrayList<String>())
 
-    @Volatile private var autoTagState = "idle" // idle | running | done | error | cancelled
+    @Volatile private var autoTagState = "idle" // idle | running | paused | done | cancelled | error
+    @Volatile private var autoTagMode = "missing"
     @Volatile private var autoTagCurrent = 0
     @Volatile private var autoTagTotal = 0
     @Volatile private var autoTagCurrentTitle = ""
@@ -97,6 +101,19 @@ class LocalAppServer(private val appContext: Context) {
     @Volatile private var autoTagFailed = 0
     @Volatile private var autoTagError = ""
     @Volatile private var autoTagCancelRequested = false
+    @Volatile private var autoTagPauseRequested = false
+
+    private fun parseBpmOrNull(obj: JSONObject, key: String = "bpm"): Int? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val raw = obj.optDouble(key, 0.0)
+        if (!raw.isFinite() || raw <= 0.0) return null
+        return Math.round(raw).toInt().coerceIn(40, 300)
+    }
+
+    private fun putBpmValue(obj: JSONObject, bpm: Int?) {
+        if (bpm != null && bpm > 0) obj.put("bpm", bpm.coerceIn(40, 300))
+        else obj.put("bpm", JSONObject.NULL)
+    }
 
     var port: Int = 0
         private set
@@ -157,6 +174,25 @@ class LocalAppServer(private val appContext: Context) {
         copySeedJsonIfMissing("songs.json", songsJsonFile, "[]")
         copySeedJsonIfMissing("playlists.json", playlistsJsonFile, "[]")
         copySeedJsonIfMissing("settings.json", settingsJsonFile, "{}")
+        // One-time BPM reset migration (v2): clear legacy Deezer/1-band BPM values cleanly
+        if (!prefs.getBoolean("bpm_reset_v2_done", false)) {
+            try {
+                synchronized(jsonLock) {
+                    val arr = readJsonArray(songsJsonFile)
+                    val nowMs = System.currentTimeMillis()
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optJSONObject(i) ?: continue
+                        s.put("bpm", JSONObject.NULL)
+                        s.put("bpmVerified", false)
+                        s.put("bpmSource", JSONObject.NULL)
+                        s.put("bpmOffsetMs", 0)
+                        s.put("bpmUpdatedAt", nowMs)
+                    }
+                    songsJsonFile.writeText(arr.toString(), StandardCharsets.UTF_8)
+                }
+            } catch (_: Exception) {}
+            prefs.edit().putBoolean("bpm_reset_v2_done", true).apply()
+        }
     }
 
     private fun ensureYoutubeDlInit() {
@@ -455,6 +491,8 @@ class LocalAppServer(private val appContext: Context) {
                 }
             }
 
+            val nowMs = System.currentTimeMillis()
+            val bpmVal = parseBpmOrNull(body, "bpm")
             val song = JSONObject()
                 .put("id", id)
                 .put("title", title)
@@ -463,10 +501,16 @@ class LocalAppServer(private val appContext: Context) {
                 .put("lyrics", body.optString("lyrics", ""))
                 .put("moods", cleanStringJsonArray(body.optJSONArray("moods")))
                 .put("favorite", body.optBoolean("favorite", false))
-                .put("bpm", body.optInt("bpm", 0).coerceIn(0, 350))
+                .put("bpm", if (bpmVal != null) bpmVal else JSONObject.NULL)
+                .put("bpmVerified", if (body.has("bpmVerified")) body.optBoolean("bpmVerified", false) else (bpmVal != null))
+                .put("bpmSource", if (bpmVal != null) body.optString("bpmSource", "manual").ifBlank { "manual" } else JSONObject.NULL)
+                .put("bpmOffsetMs", body.optInt("bpmOffsetMs", 0).coerceAtLeast(0))
+                .put("bpmUpdatedAt", if (body.optLong("bpmUpdatedAt", 0L) > 0L) body.optLong("bpmUpdatedAt") else if (bpmVal != null) nowMs else 0L)
                 .put("audioFile", audioUrl)
                 .put("coverFile", coverUrl)
-                .put("createdAt", System.currentTimeMillis())
+                .put("metaUpdatedAt", nowMs)
+                .put("coverUpdatedAt", if (coverUrl != JSONObject.NULL) nowMs else 0L)
+                .put("createdAt", nowMs)
             synchronized(jsonLock) {
                 val arr = readJsonArray(songsJsonFile)
                 val updated = JSONArray()
@@ -488,13 +532,28 @@ class LocalAppServer(private val appContext: Context) {
                     for (i in 0 until arr.length()) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") == id) {
-                            if (body.has("title")) s.put("title", body.optString("title").trim())
-                            if (body.has("artist")) s.put("artist", body.optString("artist").trim())
-                            if (body.has("album")) s.put("album", body.optString("album").trim())
-                            if (body.has("lyrics")) s.put("lyrics", body.optString("lyrics"))
+                            val nowMs = System.currentTimeMillis()
+                            var metaChanged = false
+                            if (body.has("title")) { s.put("title", body.optString("title").trim()); metaChanged = true }
+                            if (body.has("artist")) { s.put("artist", body.optString("artist").trim()); metaChanged = true }
+                            if (body.has("album")) { s.put("album", body.optString("album").trim()); metaChanged = true }
+                            if (body.has("lyrics")) { s.put("lyrics", body.optString("lyrics")); metaChanged = true }
                             if (body.has("moods")) s.put("moods", cleanStringJsonArray(body.optJSONArray("moods")))
-                            if (body.has("favorite")) s.put("favorite", body.optBoolean("favorite", false))
-                            if (body.has("bpm")) s.put("bpm", body.optInt("bpm", 0).coerceIn(0, 350))
+                            if (body.has("favorite")) { s.put("favorite", body.optBoolean("favorite", false)); metaChanged = true }
+                            if (body.has("bpm")) {
+                                val bpmVal = parseBpmOrNull(body, "bpm")
+                                putBpmValue(s, bpmVal)
+                                s.put("bpmVerified", if (body.has("bpmVerified")) body.optBoolean("bpmVerified", false) else (bpmVal != null))
+                                if (bpmVal != null) s.put("bpmSource", body.optString("bpmSource", "manual").ifBlank { "manual" })
+                                else s.put("bpmSource", JSONObject.NULL)
+                                if (body.has("bpmOffsetMs") && !body.isNull("bpmOffsetMs")) s.put("bpmOffsetMs", body.optInt("bpmOffsetMs", 0).coerceAtLeast(0))
+                                else if (bpmVal == null) s.put("bpmOffsetMs", 0)
+                                s.put("bpmUpdatedAt", if (body.optLong("bpmUpdatedAt", 0L) > 0L) body.optLong("bpmUpdatedAt") else nowMs)
+                            } else {
+                                if (body.has("bpmOffsetMs") && !body.isNull("bpmOffsetMs")) s.put("bpmOffsetMs", body.optInt("bpmOffsetMs", 0).coerceAtLeast(0))
+                                if (body.has("bpmVerified")) s.put("bpmVerified", body.optBoolean("bpmVerified", false))
+                            }
+                            if (metaChanged) s.put("metaUpdatedAt", nowMs)
                             target = s
                             break
                         }
@@ -556,7 +615,10 @@ class LocalAppServer(private val appContext: Context) {
                     for (i in 0 until arr.length()) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") == id) {
+                            val nowMs = System.currentTimeMillis()
                             s.put(if (kind == "audio") "audioFile" else "coverFile", "/data/$id/$destName")
+                            s.put("metaUpdatedAt", nowMs)
+                            if (kind == "cover") s.put("coverUpdatedAt", nowMs)
                             target = s
                             break
                         }
@@ -575,7 +637,10 @@ class LocalAppServer(private val appContext: Context) {
                     for (i in 0 until arr.length()) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") == id) {
+                            val nowMs = System.currentTimeMillis()
                             s.put("coverFile", JSONObject.NULL)
+                            s.put("coverUpdatedAt", nowMs)
+                            s.put("metaUpdatedAt", nowMs)
                             target = s
                             break
                         }
@@ -901,12 +966,12 @@ class LocalAppServer(private val appContext: Context) {
             return
         }
 
-        // POST /api/import-url (Native YouTube / YT Music download on Android via yt-dlp!)
+        // POST /api/import-url (Native YouTube / YT Music / Spotify / Suno AI download on Android!)
         if (m == "POST" && p == "/api/import-url") {
             val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
             val url = body.optString("url", "").trim()
-            if (!Regex("^(https?://|spotify:)", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
-                sendError(out, 400, "Zadej platný odkaz (YouTube nebo Spotify)")
+            if (!Regex("^(https?://|spotify:|(?:www\\.|app\\.)?suno\\.(?:com|ai)/)", RegexOption.IGNORE_CASE).containsMatchIn(url)) {
+                sendError(out, 400, "Zadej platný odkaz (YouTube, Spotify nebo Suno)")
                 return
             }
             val result = importFromYoutubeUrl(url)
@@ -953,12 +1018,10 @@ class LocalAppServer(private val appContext: Context) {
             return
         }
 
-        // Auto-Tag & BPM (MusicBrainz + Deezer BPM + iTunes + Native Audio DSP)
-        if (m == "POST" && p == "/api/auto-tag") {
-            val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
+        // BPM Detector & Batch Processor (Pure Native MediaCodec 3-band multi-window DSP)
+        if (m == "POST" && (p == "/api/bpm/detect" || p == "/api/auto-tag")) {
+            val body = JSONObject(String(req.body, StandardCharsets.UTF_8).ifBlank { "{}" })
             val sid = body.optString("songId", "").trim()
-            var title = body.optString("title", "").trim()
-            var artist = body.optString("artist", "").trim()
             var audioFileObj: File? = null
             if (sid.isNotEmpty()) {
                 synchronized(jsonLock) {
@@ -966,10 +1029,6 @@ class LocalAppServer(private val appContext: Context) {
                     for (i in 0 until arr.length()) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") == sid) {
-                            if (title.isEmpty()) {
-                                title = s.optString("title", "")
-                                artist = s.optString("artist", "")
-                            }
                             val af = s.optString("audioFile", "").trim()
                             if (af.isNotEmpty() && af != "null") {
                                 val f = File(appContext.filesDir, af.removePrefix("/"))
@@ -980,71 +1039,118 @@ class LocalAppServer(private val appContext: Context) {
                     }
                 }
             }
-            if (title.isEmpty()) { sendError(out, 400, "Chybí název písničky"); return }
-            val res = findSongMoodsAndBpm(title, artist, false, audioFileObj)
-            if (sid.isNotEmpty() && body.optBoolean("save", false)) {
-                val overwrite = body.optBoolean("overwrite", false)
-                val foundMoods = res.optJSONArray("moods") ?: JSONArray()
-                val foundBpm = res.optInt("bpm", 0)
+            if (audioFileObj == null) {
+                sendJson(out, 200, JSONObject()
+                    .put("ok", false)
+                    .put("songId", sid)
+                    .put("bpm", JSONObject.NULL)
+                    .put("offsetMs", 0)
+                    .put("confidence", 0.0)
+                    .put("source", JSONObject.NULL)
+                    .put("error", "Audio soubor nebyl nalezen.")
+                    .toString())
+                return
+            }
+            val det = analyzeAudioBpm(audioFileObj!!)
+            val resJson = JSONObject()
+                .put("ok", det.bpm != null)
+                .put("songId", sid)
+                .put("bpm", if (det.bpm != null) det.bpm else JSONObject.NULL)
+                .put("offsetMs", det.offsetMs)
+                .put("confidence", det.confidence)
+                .put("source", if (det.bpm != null) "audio-dsp" else JSONObject.NULL)
+            if (sid.isNotEmpty() && body.optBoolean("save", false) && det.bpm != null) {
                 synchronized(jsonLock) {
                     val arr = readJsonArray(songsJsonFile)
+                    val nowMs = System.currentTimeMillis()
                     for (i in 0 until arr.length()) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") == sid) {
-                            if (foundMoods.length() > 0) {
-                                val merged = JSONArray()
-                                val seen = HashSet<String>()
-                                if (!overwrite) {
-                                    s.optJSONArray("moods")?.let { old ->
-                                        for (j in 0 until old.length()) {
-                                            val v = old.optString(j).trim()
-                                            if (v.isNotEmpty() && seen.add(v.lowercase())) merged.put(v)
-                                        }
-                                    }
-                                }
-                                for (j in 0 until foundMoods.length()) {
-                                    val v = foundMoods.optString(j).trim()
-                                    if (v.isNotEmpty() && seen.add(v.lowercase())) merged.put(v)
-                                }
-                                s.put("moods", merged)
-                            }
-                            if (foundBpm > 0) s.put("bpm", foundBpm)
+                            s.put("bpm", det.bpm)
+                            s.put("bpmOffsetMs", det.offsetMs)
+                            s.put("bpmSource", "audio-dsp")
+                            s.put("bpmVerified", false)
+                            s.put("bpmUpdatedAt", nowMs)
                             break
                         }
                     }
                     songsJsonFile.writeText(arr.toString(), StandardCharsets.UTF_8)
                 }
             }
-            sendJson(out, 200, res.toString())
+            sendJson(out, 200, resJson.toString())
             return
         }
-        if (m == "POST" && p == "/api/auto-tag-all") {
+        if (m == "POST" && (p == "/api/bpm/batch/start" || p == "/api/auto-tag-all")) {
             val body = JSONObject(String(req.body, StandardCharsets.UTF_8).ifBlank { "{}" })
-            val onlyMissing = body.optBoolean("onlyMissing", false)
-            val overwrite = body.optBoolean("overwrite", false)
-            if (autoTagState != "running") {
-                startAutoTagAll(onlyMissing, overwrite)
+            val mode = when {
+                body.optString("mode") == "all" || body.optString("mode") == "missing" -> body.optString("mode")
+                body.optBoolean("onlyMissing", false) -> "missing"
+                body.optBoolean("overwrite", false) -> "all"
+                else -> "missing"
+            }
+            if (autoTagState != "running" && autoTagState != "paused") {
+                startBpmBatch(mode)
             }
             sendJson(out, 200, buildAutoTagStatusJson().toString())
             return
         }
-        if (m == "GET" && p == "/api/auto-tag-status") {
+        if (m == "POST" && p == "/api/bpm/batch/pause") {
+            if (autoTagState == "running") {
+                autoTagPauseRequested = true
+                autoTagState = "paused"
+            }
             sendJson(out, 200, buildAutoTagStatusJson().toString())
             return
         }
-        if (m == "POST" && p == "/api/auto-tag-cancel") {
+        if (m == "POST" && p == "/api/bpm/batch/resume") {
+            if (autoTagState == "paused" || autoTagPauseRequested) {
+                autoTagPauseRequested = false
+                autoTagState = "running"
+            }
+            sendJson(out, 200, buildAutoTagStatusJson().toString())
+            return
+        }
+        if (m == "GET" && (p == "/api/bpm/batch/status" || p == "/api/auto-tag-status")) {
+            sendJson(out, 200, buildAutoTagStatusJson().toString())
+            return
+        }
+        if (m == "POST" && (p == "/api/bpm/batch/cancel" || p == "/api/auto-tag-cancel")) {
             autoTagCancelRequested = true
-            if (autoTagState == "running") autoTagCurrentTitle = "Ruším tagování..."
+            autoTagPauseRequested = false
+            if (autoTagState == "running" || autoTagState == "paused") autoTagCurrentTitle = "Ruším detekci BPM..."
             sendJson(out, 200, buildAutoTagStatusJson().toString())
             return
         }
-        if (m == "POST" && p == "/api/auto-tag-dismiss") {
-            if (autoTagState != "running") {
+        if (m == "POST" && (p == "/api/bpm/batch/dismiss" || p == "/api/auto-tag-dismiss")) {
+            if (autoTagState != "running" && autoTagState != "paused") {
                 autoTagState = "idle"
                 autoTagError = ""
                 autoTagCurrentTitle = ""
             }
             sendJson(out, 200, buildAutoTagStatusJson().toString())
+            return
+        }
+        if (m == "POST" && p == "/api/bpm/reset-all") {
+            if (autoTagState == "running" || autoTagState == "paused") {
+                sendError(out, 409, "Nelze vynulovat BPM během běžící detekce.")
+                return
+            }
+            val nowMs = System.currentTimeMillis()
+            var count = 0
+            synchronized(jsonLock) {
+                val arr = readJsonArray(songsJsonFile)
+                count = arr.length()
+                for (i in 0 until arr.length()) {
+                    val s = arr.getJSONObject(i)
+                    s.put("bpm", JSONObject.NULL)
+                    s.put("bpmVerified", false)
+                    s.put("bpmSource", JSONObject.NULL)
+                    s.put("bpmOffsetMs", 0)
+                    s.put("bpmUpdatedAt", nowMs)
+                }
+                songsJsonFile.writeText(arr.toString(), StandardCharsets.UTF_8)
+            }
+            sendJson(out, 200, JSONObject().put("ok", true).put("count", count).put("bpmUpdatedAt", nowMs).toString())
             return
         }
 
@@ -1454,7 +1560,465 @@ class LocalAppServer(private val appContext: Context) {
         return resp.out ?: ""
     }
 
+    // ===================== NATIVE ANDROID SUNO AI IMPORTER =====================
+    private data class SunoTrackMeta(
+        val uuid: String,
+        val title: String,
+        val artist: String,
+        val album: String,
+        val lyrics: String,
+        val durationSec: Int,
+        val audioUrls: List<String>,
+        val coverUrls: List<String>
+    )
+
+    private fun isSunoUrl(url: String): Boolean {
+        val u = url.trim()
+        return Regex("^(?:https?://)?(?:www\\.|app\\.)?suno\\.(?:com|ai)/(?:song|s)/[a-zA-Z0-9_-]+", RegexOption.IGNORE_CASE).containsMatchIn(u) ||
+            Regex("^https?://cdn[0-9]*\\.suno\\.ai/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", RegexOption.IGNORE_CASE).containsMatchIn(u)
+    }
+
+    private fun unescapeJsonStringValue(rawInner: String): String {
+        if (rawInner.isEmpty()) return ""
+        return try {
+            JSONArray("[\"$rawInner\"]").getString(0)
+        } catch (_: Exception) {
+            rawInner
+                .replace("\\n", "\n")
+                .replace("\\r", "")
+                .replace("\\t", "\t")
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\")
+        }
+    }
+
+    private fun extractJsonObjectAt(text: String, startIdx: Int): String? {
+        if (startIdx < 0 || startIdx >= text.length || text[startIdx] != '{') return null
+        var depth = 0
+        var inStr = false
+        var esc = false
+        val limit = minOf(text.length, startIdx + 80000)
+        for (i in startIdx until limit) {
+            val ch = text[i]
+            if (inStr) {
+                if (esc) esc = false
+                else if (ch == '\\') esc = true
+                else if (ch == '"') inStr = false
+            } else {
+                if (ch == '"') inStr = true
+                else if (ch == '{') depth++
+                else if (ch == '}') {
+                    depth--
+                    if (depth == 0) return text.substring(startIdx, i + 1)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun decodeBasicHtmlEntities(s: String): String {
+        if (!s.contains('&')) return s
+        var out = s
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&apos;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&nbsp;", " ")
+        out = Regex("&#(\\d+);").replace(out) { m ->
+            val cp = m.groupValues[1].toIntOrNull()
+            if (cp != null && cp in 32..0x10FFFF) String(Character.toChars(cp)) else m.value
+        }
+        out = Regex("&#x([0-9a-fA-F]+);").replace(out) { m ->
+            val cp = m.groupValues[1].toIntOrNull(16)
+            if (cp != null && cp in 32..0x10FFFF) String(Character.toChars(cp)) else m.value
+        }
+        return out
+    }
+
+    private fun getHtmlMetaContent(html: String, key: String): String {
+        if (html.isBlank()) return ""
+        val ek = Regex.escape(key)
+        val m1 = Regex("""<meta[^>]+(?:property|name)=["']$ek["'][^>]+content=["']([^"']*)["']""", RegexOption.IGNORE_CASE).find(html)
+        if (m1 != null) return decodeBasicHtmlEntities(m1.groupValues[1]).trim()
+        val m2 = Regex("""<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']$ek["']""", RegexOption.IGNORE_CASE).find(html)
+        if (m2 != null) return decodeBasicHtmlEntities(m2.groupValues[1]).trim()
+        return ""
+    }
+
+    private fun cleanSunoLyrics(rawLyrics: String): String {
+        val t = rawLyrics.trim()
+        if (t.isEmpty() || t == "\$undefined" || Regex("""^\$[a-zA-Z0-9]+$""").matches(t)) return ""
+        return t
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
+    }
+
+    private fun fetchSunoTrackMeta(rawUrl: String): SunoTrackMeta? {
+        val normalized = if (Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(rawUrl.trim())) rawUrl.trim() else "https://${rawUrl.trim()}"
+        val resolvedUrl = resolveRedirectsUrl(normalized)
+        val uuidRegex = Regex("([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+        var uuid = uuidRegex.find(resolvedUrl)?.groupValues?.get(1)?.lowercase(Locale.ROOT) ?: ""
+
+        var title = ""
+        var artist = ""
+        var audioUrl = ""
+        var coverLargeUrl = ""
+        var coverUrl = ""
+        var lyrics = ""
+        var durationSec = 0
+        var isInstrumental = false
+
+        val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+        // Layer 1: Public Suno clip API
+        if (uuid.isNotBlank()) {
+            val apiUrls = listOf(
+                "https://studio-api.prod.suno.com/api/clip/$uuid",
+                "https://studio-api.suno.ai/api/clip/$uuid"
+            )
+            val apiHeaders = mapOf(
+                "User-Agent" to ua,
+                "Accept" to "application/json, text/plain, */*",
+                "Referer" to "https://suno.com/"
+            )
+            for (apiUrl in apiUrls) {
+                val rawJson = httpGet(apiUrl, apiHeaders, 7000) ?: continue
+                try {
+                    val clip = JSONObject(rawJson)
+                    val ct = clip.optString("title", "").trim()
+                    if (ct.isNotEmpty()) title = ct
+                    val dn = clip.optString("display_name", "").trim()
+                    val hd = clip.optString("handle", "").trim().trimStart('@')
+                    if (dn.isNotEmpty()) artist = dn else if (hd.isNotEmpty()) artist = hd
+                    val au = clip.optString("audio_url", "").trim()
+                    if (au.isNotEmpty() && !au.contains("/api/forbidden", ignoreCase = true)) audioUrl = au
+                    val ilu = clip.optString("image_large_url", "").trim()
+                    if (ilu.isNotEmpty()) coverLargeUrl = ilu
+                    val iu = clip.optString("image_url", "").trim()
+                    if (iu.isNotEmpty()) coverUrl = iu
+                    clip.optJSONObject("metadata")?.let { md ->
+                        if (md.optBoolean("make_instrumental", false)) isInstrumental = true
+                        if (!isInstrumental) {
+                            val pr = md.optString("prompt", "").ifBlank { md.optString("lyrics", "") }
+                            val cleaned = cleanSunoLyrics(pr)
+                            if (cleaned.isNotEmpty()) lyrics = cleaned
+                        }
+                        val dur = md.optDouble("duration", 0.0)
+                        if (dur > 0.0 && !dur.isNaN()) durationSec = Math.round(dur).toInt()
+                    }
+                    if (audioUrl.isNotEmpty() && title.isNotEmpty()) break
+                } catch (_: Exception) {}
+            }
+        }
+
+        // Layer 2: Public Suno song page HTML (Next.js RSC Flight payload + OpenGraph tags)
+        if (uuid.isBlank() || title.isBlank() || artist.isBlank() || audioUrl.isBlank() || (lyrics.isBlank() && !isInstrumental)) {
+            val pageUrl = if (uuid.isNotBlank()) "https://suno.com/song/$uuid" else resolvedUrl
+            val pageHeaders = mapOf(
+                "User-Agent" to ua,
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "en-US,en;q=0.9"
+            )
+            val html = httpGet(pageUrl, pageHeaders, 12000)
+            if (!html.isNullOrBlank()) {
+                if (uuid.isBlank()) {
+                    val um = Regex("(?:suno\\.com/song/|cdn[0-9]*\\.suno\\.ai/(?:image_large_|image_)?)([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", RegexOption.IGNORE_CASE).find(html)
+                    if (um != null) uuid = um.groupValues[1].lowercase(Locale.ROOT)
+                }
+
+                // Reconstruct Next.js RSC Flight stream
+                val sbFlight = StringBuilder()
+                val flightRegex = Regex("""__next_f\.push\(\[\s*1\s*,\s*"((?:[^"\\]|\\.)*)"\s*\]\)""", RegexOption.DOT_MATCHES_ALL)
+                for (fm in flightRegex.findAll(html)) {
+                    sbFlight.append(unescapeJsonStringValue(fm.groupValues[1]))
+                }
+                val flightText = sbFlight.toString()
+
+                // Index RSC text chunks (<hexId>:T<hexByteLen>,<utf8Text>)
+                val rscTextChunks = HashMap<String, String>()
+                if (flightText.isNotBlank()) {
+                    val flightBytes = flightText.toByteArray(StandardCharsets.UTF_8)
+                    val hdrRegex = Regex("""(?:^|\n)([0-9a-fA-F]+):T([0-9a-fA-F]+),""")
+                    for (hm in hdrRegex.findAll(flightText)) {
+                        try {
+                            val cid = hm.groupValues[1]
+                            val byteLen = hm.groupValues[2].toInt(16)
+                            if (byteLen in 1..200000) {
+                                val charOffset = hm.range.last + 1
+                                val byteStart = flightText.substring(0, charOffset).toByteArray(StandardCharsets.UTF_8).size
+                                if (byteStart + byteLen <= flightBytes.size) {
+                                    rscTextChunks[cid] = String(flightBytes, byteStart, byteLen, StandardCharsets.UTF_8)
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+
+                    fun resolveFlightRef(rawVal: String): String {
+                        val refMatch = Regex("""^\$(?:T)?([0-9a-fA-F]+)$""").matchEntire(rawVal.trim())
+                        if (refMatch != null) {
+                            return rscTextChunks[refMatch.groupValues[1]] ?: ""
+                        }
+                        return rawVal
+                    }
+
+                    var clipObj: JSONObject? = null
+                    var clipWindow = ""
+                    if (uuid.isNotBlank()) {
+                        val idNeedle = "\"id\":\"$uuid\""
+                        var searchFrom = 0
+                        while (searchFrom < flightText.length) {
+                            val idx = flightText.indexOf(idNeedle, searchFrom, ignoreCase = true)
+                            if (idx < 0) break
+                            val openBrace = flightText.lastIndexOf('{', idx)
+                            if (openBrace >= 0 && (idx - openBrace) < 80) {
+                                val candJson = extractJsonObjectAt(flightText, openBrace)
+                                if (candJson != null && (candJson.contains("\"audio_url\"") || candJson.contains("\"metadata\"") || candJson.contains("\"display_name\""))) {
+                                    clipWindow = candJson
+                                    try {
+                                        clipObj = JSONObject(candJson)
+                                        break
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                            searchFrom = idx + idNeedle.length
+                        }
+                        if (clipWindow.isBlank()) {
+                            val idx = flightText.indexOf(uuid, ignoreCase = true)
+                            if (idx >= 0) {
+                                val winStart = maxOf(0, idx - 200)
+                                val winEnd = minOf(flightText.length, winStart + 18000)
+                                clipWindow = flightText.substring(winStart, winEnd)
+                            }
+                        }
+                    } else {
+                        clipWindow = flightText
+                    }
+
+                    clipObj?.let { co ->
+                        if (title.isBlank()) title = co.optString("title", "").trim()
+                        if (artist.isBlank()) {
+                            val dn = co.optString("display_name", "").trim()
+                            val hd = co.optString("handle", "").trim().trimStart('@')
+                            artist = if (dn.isNotEmpty()) dn else hd
+                        }
+                        if (audioUrl.isBlank()) {
+                            val candAu = co.optString("audio_url", "").trim()
+                            if (candAu.isNotEmpty() && !candAu.contains("/api/forbidden", ignoreCase = true)) audioUrl = candAu
+                        }
+                        if (coverLargeUrl.isBlank()) coverLargeUrl = co.optString("image_large_url", "").trim()
+                        if (coverUrl.isBlank()) coverUrl = co.optString("image_url", "").trim()
+                        co.optJSONObject("metadata")?.let { md ->
+                            if (md.optBoolean("make_instrumental", false)) isInstrumental = true
+                            if (lyrics.isBlank() && !isInstrumental) {
+                                val rawP = md.optString("prompt", "").ifBlank { md.optString("lyrics", "") }
+                                lyrics = cleanSunoLyrics(resolveFlightRef(rawP))
+                            }
+                            if (durationSec <= 0) {
+                                val dur = md.optDouble("duration", 0.0)
+                                if (dur > 0.0 && !dur.isNaN()) durationSec = Math.round(dur).toInt()
+                            }
+                        }
+                    }
+
+                    if (clipWindow.isNotBlank()) {
+                        fun findJsonField(fieldName: String): String {
+                            val m = Regex("\"$fieldName\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"").find(clipWindow)
+                            return if (m != null) unescapeJsonStringValue(m.groupValues[1]) else ""
+                        }
+                        if (title.isBlank()) title = findJsonField("title").trim()
+                        if (artist.isBlank()) {
+                            val dn = findJsonField("display_name").trim()
+                            val hd = findJsonField("handle").trim().trimStart('@')
+                            artist = if (dn.isNotEmpty()) dn else hd
+                        }
+                        if (audioUrl.isBlank()) {
+                            val candAu = findJsonField("audio_url").trim()
+                            if (candAu.isNotEmpty() && !candAu.contains("/api/forbidden", ignoreCase = true)) audioUrl = candAu
+                        }
+                        if (coverLargeUrl.isBlank()) coverLargeUrl = findJsonField("image_large_url").trim()
+                        if (coverUrl.isBlank()) coverUrl = findJsonField("image_url").trim()
+                        if (lyrics.isBlank() && !isInstrumental) {
+                            val rawP = findJsonField("prompt")
+                            if (rawP.isNotBlank()) lyrics = cleanSunoLyrics(resolveFlightRef(rawP))
+                        }
+                    }
+                }
+
+                // OpenGraph / HTML meta fallbacks
+                val ogTitle = getHtmlMetaContent(html, "og:title")
+                if (ogTitle.isNotBlank()) {
+                    val cleanOg = ogTitle.replace(Regex("""\s*[\|\u2022\-]\s*Suno.*$""", RegexOption.IGNORE_CASE), "").trim()
+                    val byMatch = Regex("""^(.+?)\s+by\s+(.+)$""", RegexOption.IGNORE_CASE).matchEntire(cleanOg)
+                    if (byMatch != null) {
+                        if (title.isBlank()) title = byMatch.groupValues[1].trim()
+                        if (artist.isBlank()) artist = byMatch.groupValues[2].trim().trimStart('@')
+                    } else if (title.isBlank() && !cleanOg.equals("Suno", ignoreCase = true)) {
+                        title = cleanOg
+                    }
+                }
+                if (artist.isBlank()) {
+                    val ogDesc = getHtmlMetaContent(html, "og:description")
+                    val dm = Regex("""\bby\s+([^\|\u2022\r\n\.]+)""", RegexOption.IGNORE_CASE).find(ogDesc)
+                    val cand = dm?.groupValues?.get(1)?.trim()?.trimStart('@') ?: ""
+                    if (cand.isNotBlank() && !cand.equals("Suno", ignoreCase = true)) artist = cand
+                }
+                if (audioUrl.isBlank()) {
+                    audioUrl = getHtmlMetaContent(html, "og:audio:secure_url").ifBlank { getHtmlMetaContent(html, "og:audio") }
+                }
+                if (coverUrl.isBlank()) {
+                    val ogImg = getHtmlMetaContent(html, "og:image").ifBlank { getHtmlMetaContent(html, "twitter:image") }
+                    if (ogImg.isNotBlank() && !ogImg.contains("suno.com/images/og", ignoreCase = true)) {
+                        coverUrl = ogImg
+                    }
+                }
+            }
+        }
+
+        if (uuid.isBlank() && audioUrl.isBlank()) return null
+
+        val audioCands = LinkedHashSet<String>()
+        if (audioUrl.isNotBlank()) audioCands.add(audioUrl)
+        if (uuid.isNotBlank()) {
+            audioCands.add("https://cdn1.suno.ai/$uuid.mp3")
+            audioCands.add("https://audiopipe.suno.ai/?item_id=$uuid")
+        }
+
+        val coverCands = LinkedHashSet<String>()
+        if (coverLargeUrl.isNotBlank()) coverCands.add(coverLargeUrl)
+        if (coverUrl.isNotBlank()) coverCands.add(coverUrl)
+        if (uuid.isNotBlank()) {
+            coverCands.add("https://cdn2.suno.ai/image_large_$uuid.jpeg")
+            coverCands.add("https://cdn2.suno.ai/image_$uuid.jpeg")
+            coverCands.add("https://cdn1.suno.ai/image_$uuid.png")
+        }
+
+        return SunoTrackMeta(
+            uuid = uuid,
+            title = title.ifBlank { "Suno Song" },
+            artist = artist.ifBlank { "Suno AI" },
+            album = "Suno AI",
+            lyrics = lyrics,
+            durationSec = durationSec,
+            audioUrls = audioCands.toList(),
+            coverUrls = coverCands.toList()
+        )
+    }
+
+    private fun downloadSunoAudioToStage(audioUrl: String, stageDir: File): String? {
+        if (audioUrl.isBlank()) return null
+        val tmpFile = File(stageDir, "suno_raw_${UUID.randomUUID().toString().replace("-", "").take(6)}.tmp")
+        return try {
+            val conn = URL(audioUrl).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = true
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 15000
+            conn.readTimeout = 45000
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+            conn.setRequestProperty("Referer", "https://suno.com/")
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                return null
+            }
+            val ct = (conn.contentType ?: "").lowercase(Locale.ROOT)
+            conn.inputStream.use { inp -> tmpFile.outputStream().use { out -> inp.copyTo(out) } }
+            conn.disconnect()
+            if (!tmpFile.exists() || tmpFile.length() < 2048) {
+                tmpFile.delete()
+                return null
+            }
+            val headBuf = ByteArray(32)
+            val readLen = tmpFile.inputStream().use { it.read(headBuf) }.coerceAtLeast(0)
+            val headTxt = String(headBuf, 0, readLen, StandardCharsets.US_ASCII).trimStart()
+            if (ct.contains("text/html") || ct.contains("application/json") || headTxt.startsWith("<!DOCTYPE") || headTxt.startsWith("<html") || headTxt.startsWith("{")) {
+                tmpFile.delete()
+                return null
+            }
+            val ext = when {
+                ct.contains("mp4") || ct.contains("m4a") || audioUrl.contains(".m4a", ignoreCase = true) -> "m4a"
+                ct.contains("wav") || audioUrl.contains(".wav", ignoreCase = true) -> "wav"
+                ct.contains("ogg") || audioUrl.contains(".ogg", ignoreCase = true) -> "ogg"
+                ct.contains("webm") || audioUrl.contains(".webm", ignoreCase = true) -> "webm"
+                else -> "mp3"
+            }
+            val destName = "audio.$ext"
+            val destFile = File(stageDir, destName)
+            if (destFile.exists()) destFile.delete()
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+            destName
+        } catch (_: Exception) {
+            if (tmpFile.exists()) tmpFile.delete()
+            null
+        }
+    }
+
+    private fun importFromSunoUrl(url: String): JSONObject {
+        val meta = fetchSunoTrackMeta(url)
+            ?: return JSONObject().put("error", "Nepodařilo se načíst skladbu ze Suno. Zkontroluj, že je odkaz správný a skladba je veřejná (Public) nebo sdílená.")
+        val token = "imp_${System.currentTimeMillis()}_${UUID.randomUUID().toString().replace("-", "").take(6)}"
+        val stageDir = File(stagingRoot, token).apply { mkdirs() }
+        return try {
+            var audioName: String? = null
+            for (au in meta.audioUrls) {
+                if (au.contains("/api/forbidden", ignoreCase = true)) continue
+                val saved = downloadSunoAudioToStage(au, stageDir)
+                if (saved != null) {
+                    audioName = saved
+                    break
+                }
+            }
+
+            var hasCover = false
+            var coverPreviewUrl: String? = null
+            val squareDest = File(stageDir, "cover.jpg")
+            for (cu in meta.coverUrls) {
+                if (downloadImageToFile(cu, squareDest)) {
+                    hasCover = true
+                    coverPreviewUrl = "/api/staging/$token/cover.jpg"
+                    break
+                }
+            }
+
+            val hasAudio = !audioName.isNullOrBlank()
+            if (!hasAudio && !hasCover && meta.lyrics.isBlank() && meta.title == "Suno Song") {
+                stageDir.deleteRecursively()
+                return JSONObject().put("error", "Ze Suno odkazu se nepodařilo nic načíst. Zkontroluj, že je skladba veřejná (Public).")
+            }
+
+            val warningMsg = if (!hasAudio) {
+                "Suno nově blokuje přímé stažení audia bez přihlášení (HTTP 403 / chráněný stream). Název, autor, cover art i lyrics byly načteny — přilož jen MP3/WAV stažené ze Suno a klikni na Uložit."
+            } else ""
+
+            JSONObject()
+                .put("token", token)
+                .put("title", meta.title)
+                .put("artist", meta.artist)
+                .put("album", meta.album)
+                .put("lyrics", meta.lyrics)
+                .put("lyricsSynced", false)
+                .put("hasAudio", hasAudio)
+                .put("audioName", audioName ?: JSONObject.NULL)
+                .put("hasCover", hasCover)
+                .put("coverPreviewUrl", coverPreviewUrl ?: JSONObject.NULL)
+                .put("warning", warningMsg)
+        } catch (e: Exception) {
+            stageDir.deleteRecursively()
+            JSONObject().put("error", "Suno import se nezdařil: ${e.message ?: "neznámá chyba"}")
+        }
+    }
+
     private fun importFromYoutubeUrl(url: String): JSONObject {
+        if (isSunoUrl(url)) {
+            return importFromSunoUrl(url)
+        }
         if (isSpotifyUrl(url)) {
             val parsed = parseSpotifyEntity(url)
                 ?: return JSONObject().put("error", "Neplatný Spotify odkaz. Zadej odkaz na skladbu (open.spotify.com/track/...).")
@@ -2169,52 +2733,105 @@ class LocalAppServer(private val appContext: Context) {
         return null
     }
 
-    // ===================== FAST DEDUPLICATED GOOGLE TRANSLATE =====================
+    // ===================== FAST DEDUPLICATED GOOGLE TRANSLATE (CASE-INSENSITIVE, ZERO SKIPPED PROPER-CASE WORDS) =====================
+    private fun normTranslateCmp(s: String): String {
+        return s.lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    }
+
     private fun translateLines(inputLines: List<String>, source: String, target: String): List<String> {
         if (inputLines.isEmpty()) return emptyList()
-        val uniqueList = ArrayList<String>()
+        val uniqueLowerList = ArrayList<String>()
         val uniqueMap = HashMap<String, Int>()
         for (line in inputLines) {
             val tr = line.trim()
-            if (tr.isNotEmpty() && !uniqueMap.containsKey(tr)) {
-                uniqueMap[tr] = uniqueList.size
-                uniqueList.add(tr)
+            if (tr.isNotEmpty()) {
+                val low = tr.lowercase(Locale.ROOT)
+                if (!uniqueMap.containsKey(low)) {
+                    uniqueMap[low] = uniqueLowerList.size
+                    uniqueLowerList.add(low)
+                }
             }
         }
-        val apiUrl = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$source&tl=$target&dt=t"
-        val translatedUnique = ArrayList<String>()
-        val batch = ArrayList<String>()
-        var chars = 0
-        for (u in uniqueList) {
-            if (batch.isNotEmpty() && chars + u.length + 1 > 3400) {
-                translatedUnique.addAll(translateBatch(apiUrl, batch))
-                batch.clear(); chars = 0
+        val detectedLangRef = arrayOf("")
+        val runBatched = { sl: String, items: List<String> ->
+            val apiUrl = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$sl&tl=$target&dt=t"
+            val outList = ArrayList<String>(items.size)
+            val batch = ArrayList<String>()
+            var chars = 0
+            for (u in items) {
+                if (batch.isNotEmpty() && chars + u.length + 1 > 3400) {
+                    outList.addAll(translateBatch(apiUrl, batch, target, detectedLangRef))
+                    batch.clear(); chars = 0
+                }
+                batch.add(u); chars += u.length + 1
             }
-            batch.add(u); chars += u.length + 1
+            if (batch.isNotEmpty()) outList.addAll(translateBatch(apiUrl, batch, target, detectedLangRef))
+            outList
         }
-        if (batch.isNotEmpty()) translatedUnique.addAll(translateBatch(apiUrl, batch))
+
+        // Pass 1: Translate all unique lowercased lines so uppercase/Title-Case words are never skipped as proper nouns
+        val translatedUnique = ArrayList(runBatched(source, uniqueLowerList))
+
+        // Pass 2: Retry any still-unchanged lines forcing detected song language and/or English
+        var unchangedIdxs = ArrayList<Int>()
+        for (i in uniqueLowerList.indices) {
+            val origLow = uniqueLowerList[i]
+            val gotVal = if (i < translatedUnique.size) translatedUnique[i] else ""
+            if (origLow.isNotEmpty() && normTranslateCmp(gotVal) == normTranslateCmp(origLow)) {
+                unchangedIdxs.add(i)
+            }
+        }
+        if (unchangedIdxs.isNotEmpty()) {
+            val retryLangs = ArrayList<String>()
+            val det = detectedLangRef[0]
+            if (source == "auto" && det.isNotEmpty() && det != target) retryLangs.add(det)
+            if (target != "en" && !retryLangs.contains("en") && source != "en") retryLangs.add("en")
+            for (rl in retryLangs) {
+                if (unchangedIdxs.isEmpty()) break
+                val retryTexts = unchangedIdxs.map { uniqueLowerList[it] }
+                try {
+                    val retryRes = runBatched(rl, retryTexts)
+                    val stillUnchanged = ArrayList<Int>()
+                    for (k in unchangedIdxs.indices) {
+                        val idx = unchangedIdxs[k]
+                        val cand = if (k < retryRes.size) retryRes[k] else ""
+                        if (cand.isNotEmpty() && normTranslateCmp(cand) != normTranslateCmp(uniqueLowerList[idx])) {
+                            translatedUnique[idx] = cand
+                        } else {
+                            stillUnchanged.add(idx)
+                        }
+                    }
+                    unchangedIdxs = stillUnchanged
+                } catch (_: Exception) {}
+            }
+        }
 
         return inputLines.map { line ->
             val tr = line.trim()
             if (tr.isEmpty()) "" else {
-                val idx = uniqueMap[tr] ?: -1
-                if (idx in translatedUnique.indices) translatedUnique[idx] else line
+                val idx = uniqueMap[tr.lowercase(Locale.ROOT)] ?: -1
+                var value = if (idx in translatedUnique.indices) translatedUnique[idx].trim() else line
+                if (value.isNotEmpty() && tr.isNotEmpty() && tr[0].isUpperCase() && value[0].isLowerCase()) {
+                    value = value[0].uppercaseChar() + value.substring(1)
+                }
+                value
             }
         }
     }
 
-    private fun translateBatch(apiUrl: String, chunk: List<String>): List<String> {
+    private fun translateBatch(apiUrl: String, chunk: List<String>, target: String, detectedLangRef: Array<String>): List<String> {
         if (chunk.isEmpty()) return emptyList()
         val joined = chunk.joinToString("\n")
-        val translated = translateRaw(apiUrl, joined)
+        val translated = translateRaw(apiUrl, joined, target, detectedLangRef)
         val split = translated.split(Regex("\\r?\\n"))
         if (split.size == chunk.size) return split
         if (chunk.size == 1) return listOf(translated.replace(Regex("\\r?\\n"), " ").trim())
         val mid = chunk.size / 2
-        return translateBatch(apiUrl, chunk.subList(0, mid)) + translateBatch(apiUrl, chunk.subList(mid, chunk.size))
+        return translateBatch(apiUrl, chunk.subList(0, mid), target, detectedLangRef) +
+            translateBatch(apiUrl, chunk.subList(mid, chunk.size), target, detectedLangRef)
     }
 
-    private fun translateRaw(apiUrl: String, text: String): String {
+    private fun translateRaw(apiUrl: String, text: String, target: String, detectedLangRef: Array<String>): String {
         val conn = URL(apiUrl).openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.connectTimeout = 8000
@@ -2227,6 +2844,12 @@ class LocalAppServer(private val appContext: Context) {
         val resp = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
         conn.disconnect()
         val parsed = JSONArray(resp)
+        if (detectedLangRef[0].isEmpty() && parsed.length() > 2) {
+            val cand = parsed.optString(2, "").trim().lowercase(Locale.ROOT)
+            if (Regex("^[a-z]{2,5}(-[a-z]{2,4})?$").matches(cand) && cand != target) {
+                detectedLangRef[0] = cand
+            }
+        }
         val segs = parsed.optJSONArray(0) ?: return text
         val sb = StringBuilder()
         for (i in 0 until segs.length()) {
@@ -2356,7 +2979,7 @@ class LocalAppServer(private val appContext: Context) {
         val etag = "\"${total}-${file.lastModified()}\""
         val rawRange = parseRange(req.headers["range"], total)
         if (rawRange == null && req.headers["if-none-match"]?.trim() == etag) {
-            val h304 = "HTTP/1.1 304 Not Modified\r\nETag: $etag\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+            val h304 = "HTTP/1.1 304 Not Modified\r\nAccess-Control-Allow-Origin: *\r\nETag: $etag\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
             out.write(h304.toByteArray(StandardCharsets.US_ASCII))
             out.flush()
             return
@@ -2370,6 +2993,7 @@ class LocalAppServer(private val appContext: Context) {
         val code = if (rawRange != null) 206 else 200
         val sb = StringBuilder()
         sb.append("HTTP/1.1 $code ${statusText(code)}\r\n")
+        sb.append("Access-Control-Allow-Origin: *\r\n")
         sb.append("Content-Type: $mime\r\n")
         sb.append("Accept-Ranges: bytes\r\n")
         sb.append("Content-Length: $len\r\n")
@@ -2546,19 +3170,36 @@ class LocalAppServer(private val appContext: Context) {
         }
     }
 
-    // ===================== PC <-> MOBILE BIDIRECTIONAL MERGE SYNC =====================
-    private fun buildSyncStatusJson(): JSONObject = JSONObject()
-        .put("state", syncState)
-        .put("phase", syncPhase)
-        .put("current", syncCurrent)
-        .put("total", syncTotal)
-        .put("currentItem", syncCurrentItem)
-        .put("downloaded", syncDownloaded)
-        .put("uploaded", syncUploaded)
-        .put("failed", syncFailed)
-        .put("mergedPlaylists", syncMergedPlaylists)
-        .put("error", syncError)
-        .put("summary", syncSummary)
+    // ===================== PC <-> MOBILE BIDIRECTIONAL SYNC v2 =====================
+    private fun recordSyncError(label: String, reason: String) {
+        val clean = "${label.trim().ifBlank { "Položka" }}: ${reason.trim().ifBlank { "neznámá chyba" }}"
+        synchronized(syncErrors) {
+            if (syncErrors.size < 40) syncErrors.add(clean)
+        }
+    }
+
+    private fun buildSyncStatusJson(): JSONObject {
+        val errsArr = JSONArray()
+        synchronized(syncErrors) {
+            for (e in syncErrors) errsArr.put(e)
+        }
+        return JSONObject()
+            .put("protocol", 2)
+            .put("state", syncState)
+            .put("phase", syncPhase)
+            .put("current", syncCurrent)
+            .put("total", syncTotal)
+            .put("currentItem", syncCurrentItem)
+            .put("downloaded", syncDownloaded)
+            .put("uploaded", syncUploaded)
+            .put("metaUpdated", syncMetaUpdated)
+            .put("repaired", syncRepaired)
+            .put("failed", syncFailed)
+            .put("mergedPlaylists", syncMergedPlaylists)
+            .put("error", syncError)
+            .put("errors", errsArr)
+            .put("summary", syncSummary)
+    }
 
     private fun normalizePcSyncUrl(raw: String): String {
         var s = raw.trim()
@@ -2626,7 +3267,7 @@ class LocalAppServer(private val appContext: Context) {
                                 if (!reachable) continue
                                 try {
                                     val url = "http://$ip:$portCand"
-                                    val (code, raw) = syncHttpRequest("$url/api/sync/ping", "GET", "", null, 1500)
+                                    val (code, raw) = syncHttpRequest("$url/api/sync/v2/ping", "GET", "", null, 1500)
                                     if (code in 200..299 && raw.contains("Pulse")) {
                                         val j = JSONObject(raw)
                                         found.add(
@@ -2737,15 +3378,16 @@ class LocalAppServer(private val appContext: Context) {
         throw lastEx ?: IOException("Síťová chyba při komunikaci s PC.")
     }
 
-    private fun syncDownloadFile(urlStr: String, pin: String, destFile: File): Boolean {
+    private fun syncDownloadFile(urlStr: String, pin: String, destFile: File, expectedSizeHint: Long = 0L): Pair<Boolean, String> {
+        var lastReason = "neznámá chyba přenosu"
         for (attempt in 1..3) {
-            if (syncCancelRequested) return false
+            if (syncCancelRequested) return false to "zrušeno"
             var currentUrl = urlStr
             var activeConn: HttpURLConnection? = null
             try {
                 var responseCode = 0
                 for (hop in 0..3) {
-                    val c = openSyncConnection(currentUrl, "GET", pin, 15000, 90000)
+                    val c = openSyncConnection(currentUrl, "GET", pin, 20000, 240000)
                     activeConn = c
                     responseCode = c.responseCode
                     if (responseCode in listOf(301, 302, 303, 307, 308)) {
@@ -2762,12 +3404,14 @@ class LocalAppServer(private val appContext: Context) {
                 val c = activeConn
                 if (c == null || responseCode !in 200..299) {
                     c?.disconnect()
-                    if (responseCode == 404 || responseCode == 401 || responseCode == 403) return false
-                    throw IOException("HTTP $responseCode")
+                    lastReason = if (responseCode > 0) "HTTP $responseCode" else "bez odpovědi z PC"
+                    if (responseCode == 404 || responseCode == 401 || responseCode == 403) return false to lastReason
+                    throw IOException(lastReason)
                 }
-                val expectedLen = c.contentLengthLong
+                val headerLen = c.contentLengthLong
+                val expectedLen = if (headerLen > 0L) headerLen else expectedSizeHint
                 destFile.parentFile?.mkdirs()
-                val tmp = File(destFile.parentFile, destFile.name + ".dl.tmp")
+                val tmp = File(destFile.parentFile, destFile.name + ".sync.tmp")
                 var written = 0L
                 c.inputStream.use { inp ->
                     FileOutputStream(tmp).use { out ->
@@ -2783,41 +3427,46 @@ class LocalAppServer(private val appContext: Context) {
                 }
                 c.disconnect()
                 activeConn = null
-                val lenOk = written > 0L && (expectedLen <= 0L || written >= expectedLen)
+                val lenOk = written > 0L && (expectedLen <= 0L || written == expectedLen)
                 if (!syncCancelRequested && lenOk) {
                     if (destFile.exists()) destFile.delete()
                     if (!tmp.renameTo(destFile)) {
                         tmp.copyTo(destFile, overwrite = true)
                         tmp.delete()
                     }
-                    return true
+                    return true to ""
                 } else {
                     tmp.delete()
-                    if (syncCancelRequested) return false
+                    if (syncCancelRequested) return false to "zrušeno"
+                    lastReason = if (written <= 0L) "prázdný soubor (0 B)" else "neúplný přenos ($written / $expectedLen B)"
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastReason = e.message ?: "chyba spojení"
                 try { activeConn?.disconnect() } catch (_: Exception) {}
                 if (attempt < 3 && !syncCancelRequested) {
-                    try { Thread.sleep((attempt * 700).toLong()) } catch (_: Exception) {}
+                    try { Thread.sleep((attempt * 900).toLong()) } catch (_: Exception) {}
                 }
             }
         }
-        return false
+        return false to lastReason
     }
 
-    private fun syncUploadFile(urlStr: String, pin: String, srcFile: File): Boolean {
-        if (!srcFile.exists() || !srcFile.isFile) return false
+    private fun syncUploadFile(urlStr: String, pin: String, srcFile: File): Pair<Boolean, String> {
+        if (!srcFile.exists() || !srcFile.isFile) return false to "soubor v mobilu neexistuje"
+        val fileLen = srcFile.length()
+        if (fileLen <= 0L) return false to "prázdný soubor (0 B)"
+        var lastReason = "neznámá chyba nahrávání"
         for (attempt in 1..3) {
-            if (syncCancelRequested) return false
+            if (syncCancelRequested) return false to "zrušeno"
             var currentUrl = urlStr
             var activeConn: HttpURLConnection? = null
             try {
                 for (hop in 0..2) {
-                    val c = openSyncConnection(currentUrl, "POST", pin, 15000, 90000).apply {
+                    val c = openSyncConnection(currentUrl, "POST", pin, 20000, 240000).apply {
                         doOutput = true
                         setRequestProperty("Content-Type", "application/octet-stream")
                         setRequestProperty("X-Filename", URLEncoder.encode(srcFile.name, "UTF-8"))
-                        setFixedLengthStreamingMode(srcFile.length())
+                        setFixedLengthStreamingMode(fileLen)
                     }
                     activeConn = c
                     c.outputStream.use { out ->
@@ -2832,6 +3481,10 @@ class LocalAppServer(private val appContext: Context) {
                         }
                     }
                     val code = c.responseCode
+                    val respText = try {
+                        val s = if (code in 200..299) c.inputStream else (c.errorStream ?: c.inputStream)
+                        s?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+                    } catch (_: Exception) { "" }
                     if (code in listOf(301, 302, 307, 308)) {
                         val loc = c.getHeaderField("Location")
                         c.disconnect()
@@ -2843,18 +3496,21 @@ class LocalAppServer(private val appContext: Context) {
                     }
                     c.disconnect()
                     activeConn = null
-                    if (code in 200..299) return true
-                    if (code == 401 || code == 403 || code == 404) return false
+                    if (code in 200..299) return true to ""
+                    val serverErr = try { JSONObject(respText).optString("error") } catch (_: Exception) { "" }
+                    lastReason = serverErr.ifBlank { "HTTP $code" }
+                    if (code == 401 || code == 403 || code == 404) return false to lastReason
                     break
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                lastReason = e.message ?: "chyba spojení"
                 try { activeConn?.disconnect() } catch (_: Exception) {}
             }
             if (attempt < 3 && !syncCancelRequested) {
-                try { Thread.sleep((attempt * 700).toLong()) } catch (_: Exception) {}
+                try { Thread.sleep((attempt * 900).toLong()) } catch (_: Exception) {}
             }
         }
-        return false
+        return false to lastReason
     }
 
     private fun previewPcSync(rawUrl: String, pin: String): JSONObject {
@@ -2864,17 +3520,17 @@ class LocalAppServer(private val appContext: Context) {
         }
         if (pin.length < 4) return JSONObject().put("error", "Zadej 6místný PIN z aplikace Pulse na PC.")
         return try {
-            val (pCode, pRaw) = syncHttpRequest("$pcUrl/api/sync/ping", "GET", pin, null, 15000)
+            val (pCode, pRaw) = syncHttpRequest("$pcUrl/api/sync/v2/ping", "GET", pin, null, 15000)
             if (pCode !in 200..299) {
                 val msg = try { JSONObject(pRaw).optString("error") } catch (_: Exception) { "" }
-                return JSONObject().put("error", msg.ifBlank { "PC neodpovídá (HTTP $pCode). Zkontroluj, že je zapnutý Sync na PC a povolený Firewall." })
+                return JSONObject().put("error", msg.ifBlank { "PC neodpovídá (HTTP $pCode). Zkontroluj, že běží nová verze Pulse na PC se zapnutým Syncem a povoleným Firewallem." })
             }
             val pingObj = JSONObject(pRaw)
             if (!pingObj.optBoolean("pinValid", false)) {
                 return JSONObject().put("error", "Neplatný PIN synchronizace.")
             }
 
-            val (mCode, mRaw) = syncHttpRequest("$pcUrl/api/sync/manifest", "GET", pin, null, 45000)
+            val (mCode, mRaw) = syncHttpRequest("$pcUrl/api/sync/v2/manifest", "GET", pin, null, 90000)
             if (mCode !in 200..299) {
                 val msg = try { JSONObject(mRaw).optString("error") } catch (_: Exception) { "" }
                 return JSONObject().put("error", msg.ifBlank { "Nepodařilo se načíst knihovnu z PC (HTTP $mCode)." })
@@ -2895,6 +3551,8 @@ class LocalAppServer(private val appContext: Context) {
             val matchedMobIds = HashSet<String>()
             var toDownload = 0
             var matched = 0
+            var metaChanges = 0
+            var fileRepairs = 0
             for (i in 0 until pcSongs.length()) {
                 val ps = pcSongs.getJSONObject(i)
                 val pid = ps.optString("id")
@@ -2903,6 +3561,40 @@ class LocalAppServer(private val appContext: Context) {
                 if (found != null) {
                     matched++
                     matchedMobIds.add(found.optString("id"))
+
+                    val pcBpm = parseBpmOrNull(ps, "bpm")
+                    val mobBpm = parseBpmOrNull(found, "bpm")
+                    val pcBpmTs = ps.optLong("bpmUpdatedAt", 0L)
+                    val mobBpmTs = found.optLong("bpmUpdatedAt", 0L)
+                    val pcMetaTs = ps.optLong("metaUpdatedAt", 0L)
+                    val mobMetaTs = found.optLong("metaUpdatedAt", 0L)
+                    if (pcBpm != mobBpm || pcBpmTs != mobBpmTs ||
+                        ps.optBoolean("bpmVerified", false) != found.optBoolean("bpmVerified", false) ||
+                        ps.optInt("bpmOffsetMs", 0) != found.optInt("bpmOffsetMs", 0) ||
+                        (pcMetaTs > 0L && mobMetaTs > 0L && pcMetaTs != mobMetaTs) ||
+                        ps.optString("lyrics", "").trim() != found.optString("lyrics", "").trim() ||
+                        ps.optString("album", "").trim() != found.optString("album", "").trim() ||
+                        ps.optBoolean("favorite", false) != found.optBoolean("favorite", false)
+                    ) {
+                        metaChanges++
+                    }
+
+                    val mAudioRel = found.optString("audioFile", "").trim()
+                    val mAudioFile = if (mAudioRel.isNotEmpty() && mAudioRel != "null") File(appContext.filesDir, mAudioRel.removePrefix("/")) else null
+                    val mAudioSize = if (mAudioFile != null && mAudioFile.exists()) mAudioFile.length() else 0L
+                    val pcAudioSize = ps.optLong("audioSize", 0L)
+                    val mCoverRel = found.optString("coverFile", "").trim()
+                    val mCoverFile = if (mCoverRel.isNotEmpty() && mCoverRel != "null") File(appContext.filesDir, mCoverRel.removePrefix("/")) else null
+                    val mCoverSize = if (mCoverFile != null && mCoverFile.exists()) mCoverFile.length() else 0L
+                    val pcCoverSize = ps.optLong("coverSize", 0L)
+                    val pcCoverTs = ps.optLong("coverUpdatedAt", 0L)
+                    val mobCoverTs = found.optLong("coverUpdatedAt", 0L)
+                    if ((mAudioSize <= 0L && pcAudioSize > 0L) || (pcAudioSize <= 0L && mAudioSize > 0L) ||
+                        (mCoverSize <= 0L && pcCoverSize > 0L) || (pcCoverSize <= 0L && mCoverSize > 0L) ||
+                        (pcCoverTs > 0L && mobCoverTs > 0L && pcCoverTs != mobCoverTs)
+                    ) {
+                        fileRepairs++
+                    }
                 } else {
                     toDownload++
                 }
@@ -2915,12 +3607,15 @@ class LocalAppServer(private val appContext: Context) {
 
             JSONObject()
                 .put("ok", true)
+                .put("protocol", 2)
                 .put("pcApp", pingObj.optString("app", "Pulse Desktop"))
                 .put("pcSongCount", pcSongs.length())
                 .put("mobileSongCount", mobSongs.length())
                 .put("matched", matched)
                 .put("toDownload", toDownload)
                 .put("toUpload", toUpload)
+                .put("metaChanges", metaChanges)
+                .put("fileRepairs", fileRepairs)
         } catch (e: Exception) {
             val detail = e.message ?: "zkontroluj Wi-Fi, Windows Firewall nebo tunel"
             JSONObject().put("error", "Nelze se připojit k $pcUrl ($detail). Zkontroluj zapnutý Sync na PC, povolený Windows Firewall a stejnou Wi-Fi (nebo zkus Najít PC na Wi-Fi).")
@@ -2933,17 +3628,20 @@ class LocalAppServer(private val appContext: Context) {
         syncPhase = "Připojuji se k PC..."
         syncCurrent = 0
         syncTotal = 0
-        syncCurrentItem = "Ověřuji spojení a PIN..."
+        syncCurrentItem = "Ověřuji Sync v2 spojení a PIN..."
         syncDownloaded = 0
         syncUploaded = 0
+        syncMetaUpdated = 0
+        syncRepaired = 0
         syncFailed = 0
         syncMergedPlaylists = 0
         syncError = ""
         syncSummary = ""
         syncCancelRequested = false
+        synchronized(syncErrors) { syncErrors.clear() }
 
         DownloadForegroundService.update(
-            appContext, "sync", "Pulse – Synchronizace s PC",
+            appContext, "sync", "Pulse – Sync v2 s PC",
             "Připojuji se k PC...", 0, 0, true
         )
 
@@ -2952,19 +3650,19 @@ class LocalAppServer(private val appContext: Context) {
             var mobSongsDirty = false
             var mobSongsRef: JSONArray? = null
             try {
-                // 0. Verify ping + PIN first for clean, immediate error reporting
-                val (pCode, pRaw) = syncHttpRequest("$pcUrl/api/sync/ping", "GET", pin, null, 15000)
+                // 0. Verify Sync v2 ping + PIN first
+                val (pCode, pRaw) = syncHttpRequest("$pcUrl/api/sync/v2/ping", "GET", pin, null, 15000)
                 if (pCode !in 200..299) {
                     val err = try { JSONObject(pRaw).optString("error") } catch (_: Exception) { "" }
-                    throw IOException(err.ifBlank { "PC neodpovídá (HTTP $pCode). Zkontroluj, že je zapnutý Sync na PC a povolený Firewall." })
+                    throw IOException(err.ifBlank { "PC neodpovídá (HTTP $pCode). Zkontroluj, že běží nová verze Pulse na PC se zapnutým Syncem a povoleným Firewallem." })
                 }
                 val pingObj = JSONObject(pRaw)
                 if (!pingObj.optBoolean("pinValid", false)) {
                     throw IOException("Neplatný PIN synchronizace.")
                 }
 
-                syncCurrentItem = "Načítám seznam skladeb z PC..."
-                val (mCode, mRaw) = syncHttpRequest("$pcUrl/api/sync/manifest", "GET", pin, null, 60000)
+                syncCurrentItem = "Načítám manifest skladeb z PC..."
+                val (mCode, mRaw) = syncHttpRequest("$pcUrl/api/sync/v2/manifest", "GET", pin, null, 120000)
                 if (mCode !in 200..299) {
                     val err = try { JSONObject(mRaw).optString("error") } catch (_: Exception) { "" }
                     throw IOException(err.ifBlank { "Nelze načíst data z PC (HTTP $mCode)." })
@@ -2992,7 +3690,6 @@ class LocalAppServer(private val appContext: Context) {
                     if (k.isNotEmpty() && !mobByKey.containsKey(k)) mobByKey[k] = s
                 }
 
-                // Map PC <-> Mobile songs
                 val pcToMobId = HashMap<String, String>()
                 val mobToPcId = HashMap<String, String>()
                 val pcOnly = ArrayList<JSONObject>()
@@ -3023,7 +3720,6 @@ class LocalAppServer(private val appContext: Context) {
                 val totalSteps = (if (doDownload) pcOnly.size else 0) + (if (doUpload) mobOnly.size else 0) + 1
                 syncTotal = maxOf(1, totalSteps)
                 var step = 0
-                var repairedCount = 0
 
                 // 1. Download missing songs from PC -> Mobile
                 if (doDownload) {
@@ -3036,7 +3732,7 @@ class LocalAppServer(private val appContext: Context) {
                         val title = ps.optString("title", "Bez názvu")
                         syncCurrentItem = "↓ $title"
                         DownloadForegroundService.update(
-                            appContext, "sync", "Sync PC → Mobil ($step/$syncTotal)",
+                            appContext, "sync", "Sync v2 PC → Mobil ($step/$syncTotal)",
                             title, step, syncTotal, false
                         )
                         val sid = ps.optString("id")
@@ -3046,14 +3742,17 @@ class LocalAppServer(private val appContext: Context) {
                         var audioFailed = false
 
                         val pcAudio = ps.optString("audioFile", "").trim()
+                        val pcAudioSize = ps.optLong("audioSize", 0L)
                         if (pcAudio.isNotEmpty() && pcAudio != "null") {
                             val fname = pcAudio.substringAfterLast('/')
                             if (fname.isNotEmpty()) {
                                 val encName = encodeUrlPathSegment(fname)
-                                if (syncDownloadFile("$pcUrl/api/sync/file/$sid/$encName", pin, File(songDir, fname))) {
+                                val (ok, reason) = syncDownloadFile("$pcUrl/api/sync/v2/file/$sid/$encName", pin, File(songDir, fname), pcAudioSize)
+                                if (ok) {
                                     audioUrl = "/data/$sid/$fname"
                                 } else {
                                     audioFailed = true
+                                    recordSyncError("↓ $title (audio)", reason)
                                 }
                             }
                         }
@@ -3064,28 +3763,41 @@ class LocalAppServer(private val appContext: Context) {
                         }
 
                         val pcCover = ps.optString("coverFile", "").trim()
+                        val pcCoverSize = ps.optLong("coverSize", 0L)
                         if (pcCover.isNotEmpty() && pcCover != "null") {
                             val fname = pcCover.substringAfterLast('/')
                             if (fname.isNotEmpty()) {
                                 val encName = encodeUrlPathSegment(fname)
-                                if (syncDownloadFile("$pcUrl/api/sync/file/$sid/$encName", pin, File(songDir, fname))) {
+                                val (cOk, cReason) = syncDownloadFile("$pcUrl/api/sync/v2/file/$sid/$encName", pin, File(songDir, fname), pcCoverSize)
+                                if (cOk) {
                                     coverUrl = "/data/$sid/$fname"
+                                } else {
+                                    recordSyncError("↓ $title (obal)", cReason)
                                 }
                             }
                         }
 
+                        val nowMs = System.currentTimeMillis()
+                        val dlBpm = parseBpmOrNull(ps, "bpm")
+                        val dlMetaTs = ps.optLong("metaUpdatedAt", 0L).let { if (it > 0L) it else nowMs }
+                        val dlCoverTs = if (coverUrl != JSONObject.NULL) ps.optLong("coverUpdatedAt", 0L).let { if (it > 0L) it else nowMs } else 0L
                         val newSong = JSONObject()
                             .put("id", sid)
                             .put("title", title)
                             .put("artist", ps.optString("artist", ""))
                             .put("album", ps.optString("album", ""))
                             .put("lyrics", ps.optString("lyrics", ""))
-                            .put("moods", cleanStringJsonArray(ps.optJSONArray("moods")))
                             .put("favorite", ps.optBoolean("favorite", false))
-                            .put("bpm", ps.optInt("bpm", 0).coerceIn(0, 350))
+                            .put("bpm", if (dlBpm != null) dlBpm else JSONObject.NULL)
+                            .put("bpmVerified", ps.optBoolean("bpmVerified", false))
+                            .put("bpmSource", if (dlBpm != null) ps.optString("bpmSource", "manual").ifBlank { JSONObject.NULL } else JSONObject.NULL)
+                            .put("bpmOffsetMs", ps.optInt("bpmOffsetMs", 0).coerceAtLeast(0))
+                            .put("bpmUpdatedAt", ps.optLong("bpmUpdatedAt", 0L))
+                            .put("metaUpdatedAt", dlMetaTs)
+                            .put("coverUpdatedAt", dlCoverTs)
                             .put("audioFile", audioUrl)
                             .put("coverFile", coverUrl)
-                            .put("createdAt", System.currentTimeMillis())
+                            .put("createdAt", ps.optLong("createdAt", nowMs))
 
                         mobSongs.put(newSong)
                         pcToMobId[sid] = sid
@@ -3094,8 +3806,7 @@ class LocalAppServer(private val appContext: Context) {
                         mobSongsDirty = true
                         unsavedDownloads++
 
-                        // Persist incrementally every 5 songs so progress is never lost
-                        if (unsavedDownloads >= 5) {
+                        if (unsavedDownloads >= 3) {
                             synchronized(jsonLock) {
                                 songsJsonFile.writeText(mobSongs.toString(), StandardCharsets.UTF_8)
                             }
@@ -3121,33 +3832,44 @@ class LocalAppServer(private val appContext: Context) {
                         val title = ms.optString("title", "Bez názvu")
                         syncCurrentItem = "↑ $title"
                         DownloadForegroundService.update(
-                            appContext, "sync", "Sync Mobil → PC ($step/$syncTotal)",
+                            appContext, "sync", "Sync v2 Mobil → PC ($step/$syncTotal)",
                             title, step, syncTotal, false
                         )
                         val mid = ms.optString("id")
+                        val ulBpm = parseBpmOrNull(ms, "bpm")
                         val metaPayload = JSONObject()
                             .put("id", mid)
                             .put("title", title)
                             .put("artist", ms.optString("artist", ""))
                             .put("album", ms.optString("album", ""))
                             .put("lyrics", ms.optString("lyrics", ""))
-                            .put("moods", cleanStringJsonArray(ms.optJSONArray("moods")))
                             .put("favorite", ms.optBoolean("favorite", false))
-                            .put("bpm", ms.optInt("bpm", 0).coerceIn(0, 350))
-                        val (uCode, _) = syncHttpRequest("$pcUrl/api/sync/upload-song", "POST", pin, metaPayload.toString(), 30000)
+                            .put("bpm", if (ulBpm != null) ulBpm else JSONObject.NULL)
+                            .put("bpmVerified", ms.optBoolean("bpmVerified", false))
+                            .put("bpmSource", if (ulBpm != null) ms.optString("bpmSource", "manual").ifBlank { JSONObject.NULL } else JSONObject.NULL)
+                            .put("bpmOffsetMs", ms.optInt("bpmOffsetMs", 0).coerceAtLeast(0))
+                            .put("bpmUpdatedAt", ms.optLong("bpmUpdatedAt", 0L))
+                            .put("metaUpdatedAt", ms.optLong("metaUpdatedAt", 0L))
+                            .put("coverUpdatedAt", ms.optLong("coverUpdatedAt", 0L))
+                        val (uCode, uRaw) = syncHttpRequest("$pcUrl/api/sync/v2/upload-song", "POST", pin, metaPayload.toString(), 45000)
                         if (uCode in 200..299) {
                             var audioUploadOk = true
                             val mAudio = ms.optString("audioFile", "").trim()
                             if (mAudio.isNotEmpty() && mAudio != "null") {
                                 val f = File(appContext.filesDir, mAudio.removePrefix("/"))
                                 if (f.exists()) {
-                                    audioUploadOk = syncUploadFile("$pcUrl/api/sync/upload-file/$mid/audio", pin, f)
+                                    val (aOk, aReason) = syncUploadFile("$pcUrl/api/sync/v2/upload-file/$mid/audio", pin, f)
+                                    audioUploadOk = aOk
+                                    if (!aOk) recordSyncError("↑ $title (audio)", aReason)
                                 }
                             }
                             val mCover = ms.optString("coverFile", "").trim()
                             if (mCover.isNotEmpty() && mCover != "null") {
                                 val f = File(appContext.filesDir, mCover.removePrefix("/"))
-                                if (f.exists()) syncUploadFile("$pcUrl/api/sync/upload-file/$mid/cover", pin, f)
+                                if (f.exists()) {
+                                    val (cOk, cReason) = syncUploadFile("$pcUrl/api/sync/v2/upload-file/$mid/cover", pin, f)
+                                    if (!cOk) recordSyncError("↑ $title (obal)", cReason)
+                                }
                             }
                             if (audioUploadOk) {
                                 pcToMobId[mid] = mid
@@ -3157,6 +3879,8 @@ class LocalAppServer(private val appContext: Context) {
                                 syncFailed++
                             }
                         } else {
+                            val err = try { JSONObject(uRaw).optString("error") } catch (_: Exception) { "" }
+                            recordSyncError("↑ $title", err.ifBlank { "HTTP $uCode" })
                             syncFailed++
                         }
                     }
@@ -3173,13 +3897,13 @@ class LocalAppServer(private val appContext: Context) {
                     return@execute
                 }
 
-                // 3. Auto-repair missing audio/cover on matched pairs & merge metadata (BPM, lyrics, album), playlists & stats
-                syncPhase = "Slučuji BPM, playlisty a statistiky"
+                // 3. Repair missing/0B/replaced files & conflict-safe timestamp merge (metadata + BPM)
+                syncPhase = "Slučuji BPM, metadata, playlisty a statistiky"
                 syncCurrent = syncTotal
-                syncCurrentItem = "Dokončuji sloučení..."
+                syncCurrentItem = "Porovnávám časová razítka a soubory..."
                 DownloadForegroundService.update(
                     appContext, "sync", "Pulse – Slučuji metadata",
-                    "BPM, playlisty a statistiky...", syncTotal, syncTotal, false
+                    "BPM, obaly, playlisty a statistiky...", syncTotal, syncTotal, false
                 )
 
                 val pcSongUpdates = JSONArray()
@@ -3187,89 +3911,174 @@ class LocalAppServer(private val appContext: Context) {
                     if (syncCancelRequested) break
                     val pid = ps.optString("id")
                     val mid = ms.optString("id")
+                    val title = ms.optString("title", ps.optString("title", "Bez názvu"))
 
-                    // Repair missing audio/cover on Mobile if PC has it
+                    val mAudioRel = ms.optString("audioFile", "").trim()
+                    val mAudioFile = if (mAudioRel.isNotEmpty() && mAudioRel != "null") File(appContext.filesDir, mAudioRel.removePrefix("/")) else null
+                    val mAudioSize = if (mAudioFile != null && mAudioFile.exists()) mAudioFile.length() else 0L
+                    val pcAudio = ps.optString("audioFile", "").trim()
+                    val pcAudioSize = ps.optLong("audioSize", 0L)
+
+                    val mCoverRel = ms.optString("coverFile", "").trim()
+                    val mCoverFile = if (mCoverRel.isNotEmpty() && mCoverRel != "null") File(appContext.filesDir, mCoverRel.removePrefix("/")) else null
+                    val mCoverSize = if (mCoverFile != null && mCoverFile.exists()) mCoverFile.length() else 0L
+                    val pcCover = ps.optString("coverFile", "").trim()
+                    val pcCoverSize = ps.optLong("coverSize", 0L)
+                    val pcCoverTs = ps.optLong("coverUpdatedAt", 0L)
+                    val mobCoverTs = ms.optLong("coverUpdatedAt", 0L)
+
+                    // Repair missing/0B audio or missing/replaced cover on Mobile from PC
                     if (doDownload) {
-                        val mAudioRel = ms.optString("audioFile", "").trim()
-                        val mAudioFile = if (mAudioRel.isNotEmpty() && mAudioRel != "null") File(appContext.filesDir, mAudioRel.removePrefix("/")) else null
-                        val pcAudio = ps.optString("audioFile", "").trim()
-                        if ((mAudioFile == null || !mAudioFile.exists()) && pcAudio.isNotEmpty() && pcAudio != "null") {
+                        if (mAudioSize <= 0L && pcAudio.isNotEmpty() && pcAudio != "null" && pcAudioSize > 0L) {
                             val fname = pcAudio.substringAfterLast('/')
                             if (fname.isNotEmpty()) {
                                 val songDir = File(dataDir, mid).apply { mkdirs() }
                                 val encName = encodeUrlPathSegment(fname)
-                                if (syncDownloadFile("$pcUrl/api/sync/file/$pid/$encName", pin, File(songDir, fname))) {
+                                val (ok, reason) = syncDownloadFile("$pcUrl/api/sync/v2/file/$pid/$encName", pin, File(songDir, fname), pcAudioSize)
+                                if (ok) {
                                     ms.put("audioFile", "/data/$mid/$fname")
-                                    repairedCount++
+                                    syncRepaired++
+                                } else {
+                                    recordSyncError("🔧 $title (audio)", reason)
                                 }
                             }
                         }
-                        val mCoverRel = ms.optString("coverFile", "").trim()
-                        val mCoverFile = if (mCoverRel.isNotEmpty() && mCoverRel != "null") File(appContext.filesDir, mCoverRel.removePrefix("/")) else null
-                        val pcCover = ps.optString("coverFile", "").trim()
-                        if ((mCoverFile == null || !mCoverFile.exists()) && pcCover.isNotEmpty() && pcCover != "null") {
+                        val pcHasNewerCover = pcCover.isNotEmpty() && pcCover != "null" && pcCoverSize > 0L &&
+                            (mCoverSize <= 0L || (pcCoverTs > mobCoverTs && pcCoverTs > 0L))
+                        if (pcHasNewerCover) {
                             val fname = pcCover.substringAfterLast('/')
                             if (fname.isNotEmpty()) {
                                 val songDir = File(dataDir, mid).apply { mkdirs() }
+                                songDir.listFiles()?.filter { it.name.startsWith("cover.") && it.name != fname }?.forEach { it.delete() }
                                 val encName = encodeUrlPathSegment(fname)
-                                if (syncDownloadFile("$pcUrl/api/sync/file/$pid/$encName", pin, File(songDir, fname))) {
+                                val (cOk, cReason) = syncDownloadFile("$pcUrl/api/sync/v2/file/$pid/$encName", pin, File(songDir, fname), pcCoverSize)
+                                if (cOk) {
+                                    val freshTs = maxOf(pcCoverTs, System.currentTimeMillis())
                                     ms.put("coverFile", "/data/$mid/$fname")
+                                    ms.put("coverUpdatedAt", freshTs)
+                                    ms.put("metaUpdatedAt", maxOf(ms.optLong("metaUpdatedAt", 0L), freshTs))
+                                    syncRepaired++
+                                } else {
+                                    recordSyncError("🔧 $title (obal)", cReason)
                                 }
                             }
                         }
                     }
 
-                    // Repair missing audio/cover on PC if Mobile has it
+                    // Repair missing/0B audio or missing/replaced cover on PC from Mobile
                     if (doUpload) {
-                        val pcAudio = ps.optString("audioFile", "").trim()
-                        val mAudioRel = ms.optString("audioFile", "").trim()
-                        if ((pcAudio.isEmpty() || pcAudio == "null") && mAudioRel.isNotEmpty() && mAudioRel != "null") {
-                            val f = File(appContext.filesDir, mAudioRel.removePrefix("/"))
-                            if (f.exists() && syncUploadFile("$pcUrl/api/sync/upload-file/$pid/audio", pin, f)) {
-                                repairedCount++
-                            }
+                        if (pcAudioSize <= 0L && mAudioFile != null && mAudioSize > 0L) {
+                            val (ok, reason) = syncUploadFile("$pcUrl/api/sync/v2/upload-file/$pid/audio", pin, mAudioFile)
+                            if (ok) syncRepaired++ else recordSyncError("🔧 $title (audio → PC)", reason)
                         }
-                        val pcCover = ps.optString("coverFile", "").trim()
-                        val mCoverRel = ms.optString("coverFile", "").trim()
-                        if ((pcCover.isEmpty() || pcCover == "null") && mCoverRel.isNotEmpty() && mCoverRel != "null") {
-                            val f = File(appContext.filesDir, mCoverRel.removePrefix("/"))
-                            if (f.exists()) syncUploadFile("$pcUrl/api/sync/upload-file/$pid/cover", pin, f)
+                        val mobHasNewerCover = mCoverFile != null && mCoverSize > 0L &&
+                            (pcCoverSize <= 0L || (mobCoverTs > pcCoverTs && mobCoverTs > 0L))
+                        if (mobHasNewerCover && mCoverFile != null) {
+                            val (cOk, cReason) = syncUploadFile("$pcUrl/api/sync/v2/upload-file/$pid/cover", pin, mCoverFile)
+                            if (cOk) syncRepaired++ else recordSyncError("🔧 $title (obal → PC)", cReason)
                         }
                     }
 
+                    // Text metadata conflict resolution by metaUpdatedAt (fallback: synced lyrics / longer lyrics)
+                    val pcMetaTs = ps.optLong("metaUpdatedAt", 0L)
+                    val mobMetaTs = ms.optLong("metaUpdatedAt", 0L)
+                    val pcTitle = ps.optString("title", "").trim()
+                    val mobTitle = ms.optString("title", "").trim()
+                    val pcArtist = ps.optString("artist", "").trim()
+                    val mobArtist = ms.optString("artist", "").trim()
+                    val pcAlbum = ps.optString("album", "").trim()
+                    val mobAlbum = ms.optString("album", "").trim()
                     val pcLrc = ps.optString("lyrics", "").trim()
                     val mobLrc = ms.optString("lyrics", "").trim()
+                    val pcFav = ps.optBoolean("favorite", false)
+                    val mobFav = ms.optBoolean("favorite", false)
+
+                    val metaWinPc = when {
+                        pcMetaTs > mobMetaTs -> true
+                        mobMetaTs > pcMetaTs -> false
+                        mode == "pc_to_mobile" -> true
+                        mode == "mobile_to_pc" -> false
+                        else -> (pcLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) && !mobLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")))
+                    }
+                    val bestTitle = if (metaWinPc) pcTitle.ifBlank { mobTitle } else mobTitle.ifBlank { pcTitle }
+                    val bestArtist = if (metaWinPc) pcArtist.ifBlank { mobArtist } else mobArtist.ifBlank { pcArtist }
+                    val bestAlbum = if (metaWinPc) pcAlbum.ifBlank { mobAlbum } else mobAlbum.ifBlank { pcAlbum }
                     val bestLrc = when {
+                        pcMetaTs > mobMetaTs && pcLrc.isNotEmpty() -> pcLrc
+                        mobMetaTs > pcMetaTs && mobLrc.isNotEmpty() -> mobLrc
                         pcLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) && !mobLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) -> pcLrc
                         mobLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) && !pcLrc.contains(Regex("\\[\\d{1,2}:\\d{2}")) -> mobLrc
                         mobLrc.length > pcLrc.length -> mobLrc
                         else -> pcLrc
                     }
-                    val pcAlbum = ps.optString("album", "").trim()
-                    val mobAlbum = ms.optString("album", "").trim()
-                    val bestAlbum = mobAlbum.ifBlank { pcAlbum }
-                    val pcBpm = ps.optInt("bpm", 0).coerceIn(0, 350)
-                    val mobBpm = ms.optInt("bpm", 0).coerceIn(0, 350)
-                    val bestBpm = when (mode) {
-                        "mobile_to_pc" -> if (mobBpm > 0) mobBpm else pcBpm
-                        else -> if (pcBpm > 0) pcBpm else mobBpm
+                    val bestFav = if (pcMetaTs != mobMetaTs) {
+                        if (metaWinPc) pcFav else mobFav
+                    } else {
+                        pcFav || mobFav
                     }
+                    val bestMetaTs = maxOf(pcMetaTs, mobMetaTs)
 
+                    // BPM conflict resolution strictly by bpmUpdatedAt (preserving intentional null reset!)
+                    val pcBpm = parseBpmOrNull(ps, "bpm")
+                    val mobBpm = parseBpmOrNull(ms, "bpm")
+                    val pcBpmTs = ps.optLong("bpmUpdatedAt", 0L)
+                    val mobBpmTs = ms.optLong("bpmUpdatedAt", 0L)
+                    val winFromPc = when {
+                        pcBpmTs > mobBpmTs -> true
+                        mobBpmTs > pcBpmTs -> false
+                        mode == "mobile_to_pc" -> (mobBpm == null && pcBpm != null)
+                        else -> (pcBpm != null || mobBpm == null)
+                    }
+                    val bestBpm = if (winFromPc) pcBpm else mobBpm
+                    val bestVerified = if (winFromPc) ps.optBoolean("bpmVerified", false) else ms.optBoolean("bpmVerified", false)
+                    val bestSource = if (bestBpm != null) {
+                        val s = if (winFromPc) ps.optString("bpmSource", "") else ms.optString("bpmSource", "")
+                        if (s.isNotBlank() && s != "null") s else "manual"
+                    } else null
+                    val bestOffsetMs = if (winFromPc) ps.optInt("bpmOffsetMs", 0).coerceAtLeast(0) else ms.optInt("bpmOffsetMs", 0).coerceAtLeast(0)
+                    val bestBpmTs = maxOf(pcBpmTs, mobBpmTs)
+
+                    var pairMetaChanged = false
                     if (doDownload) {
-                        if (bestBpm > 0) ms.put("bpm", bestBpm)
-                        if (bestLrc.isNotEmpty()) ms.put("lyrics", bestLrc)
-                        if (bestAlbum.isNotEmpty()) ms.put("album", bestAlbum)
+                        if (bestBpm != mobBpm || bestBpmTs > mobBpmTs || bestVerified != ms.optBoolean("bpmVerified", false) || bestOffsetMs != ms.optInt("bpmOffsetMs", 0)) {
+                            putBpmValue(ms, bestBpm)
+                            ms.put("bpmVerified", bestVerified)
+                            ms.put("bpmSource", bestSource ?: JSONObject.NULL)
+                            ms.put("bpmOffsetMs", bestOffsetMs)
+                            ms.put("bpmUpdatedAt", bestBpmTs)
+                            pairMetaChanged = true
+                        }
+                        if (bestTitle.isNotEmpty() && bestTitle != mobTitle) { ms.put("title", bestTitle); pairMetaChanged = true }
+                        if (bestArtist != mobArtist && (metaWinPc || mobArtist.isEmpty())) { ms.put("artist", bestArtist); pairMetaChanged = true }
+                        if (bestAlbum != mobAlbum && (metaWinPc || mobAlbum.isEmpty())) { ms.put("album", bestAlbum); pairMetaChanged = true }
+                        if (bestLrc != mobLrc && bestLrc.isNotEmpty()) { ms.put("lyrics", bestLrc); pairMetaChanged = true }
+                        if (bestFav != mobFav) { ms.put("favorite", bestFav); pairMetaChanged = true }
+                        if (bestMetaTs > mobMetaTs) ms.put("metaUpdatedAt", bestMetaTs)
                     }
 
-                    // Only send actual deltas back to PC so merge-meta stays fast and lightweight
                     if (doUpload) {
                         val upd = JSONObject().put("id", pid)
                         var hasDelta = false
-                        if (bestBpm > 0 && bestBpm != pcBpm) { upd.put("bpm", bestBpm); hasDelta = true }
-                        if (bestLrc.isNotEmpty() && bestLrc != pcLrc) { upd.put("lyrics", bestLrc); hasDelta = true }
-                        if (bestAlbum.isNotEmpty() && pcAlbum.isEmpty()) { upd.put("album", bestAlbum); hasDelta = true }
-                        if (hasDelta) pcSongUpdates.put(upd)
+                        if (bestBpm != pcBpm || bestBpmTs > pcBpmTs || bestVerified != ps.optBoolean("bpmVerified", false) || bestOffsetMs != ps.optInt("bpmOffsetMs", 0)) {
+                            putBpmValue(upd, bestBpm)
+                            upd.put("bpmVerified", bestVerified)
+                            upd.put("bpmSource", bestSource ?: JSONObject.NULL)
+                            upd.put("bpmOffsetMs", bestOffsetMs)
+                            upd.put("bpmUpdatedAt", bestBpmTs)
+                            hasDelta = true
+                        }
+                        if (bestTitle.isNotEmpty() && bestTitle != pcTitle) { upd.put("title", bestTitle); hasDelta = true }
+                        if (bestArtist != pcArtist && (!metaWinPc || pcArtist.isEmpty())) { upd.put("artist", bestArtist); hasDelta = true }
+                        if (bestAlbum != pcAlbum && (!metaWinPc || pcAlbum.isEmpty())) { upd.put("album", bestAlbum); hasDelta = true }
+                        if (bestLrc != pcLrc && bestLrc.isNotEmpty()) { upd.put("lyrics", bestLrc); hasDelta = true }
+                        if (bestFav != pcFav) { upd.put("favorite", bestFav); hasDelta = true }
+                        if (hasDelta) {
+                            upd.put("metaUpdatedAt", bestMetaTs)
+                            pcSongUpdates.put(upd)
+                            pairMetaChanged = true
+                        }
                     }
+                    if (pairMetaChanged) syncMetaUpdated++
                 }
 
                 // Merge playlists (union by id or normalized name)
@@ -3429,21 +4238,22 @@ class LocalAppServer(private val appContext: Context) {
                 }
 
                 val summaryParts = ArrayList<String>()
-                if (doDownload) summaryParts.add("staženo z PC: $syncDownloaded")
-                if (doUpload) summaryParts.add("nahráno na PC: $syncUploaded")
-                if (repairedCount > 0) summaryParts.add("opraveno: $repairedCount")
+                if (doDownload) summaryParts.add("staženo: $syncDownloaded")
+                if (doUpload) summaryParts.add("nahráno: $syncUploaded")
+                if (syncMetaUpdated > 0) summaryParts.add("upraveno metadat: $syncMetaUpdated")
+                if (syncRepaired > 0) summaryParts.add("opraveno souborů: $syncRepaired")
                 summaryParts.add("playlistů: $syncMergedPlaylists")
                 if (syncFailed > 0) summaryParts.add("selhalo: $syncFailed")
                 val summaryStr = summaryParts.joinToString(", ").replaceFirstChar { it.uppercase() }
 
-                // Push merged meta back to PC ONLY when uploading or merging (never overwrite PC in pc_to_mobile mode!)
+                // Push merged deltas back to PC via Sync v2 commit-meta (never overwrite PC in pc_to_mobile mode!)
                 if (doUpload) {
                     val pushPayload = JSONObject()
                         .put("songUpdates", pcSongUpdates)
                         .put("playlists", mergedPcPlaylists)
                         .put("stats", mergedPcStats)
                         .put("summary", summaryStr)
-                    val (mmCode, mmRaw) = syncHttpRequest("$pcUrl/api/sync/merge-meta", "POST", pin, pushPayload.toString(), 60000)
+                    val (mmCode, mmRaw) = syncHttpRequest("$pcUrl/api/sync/v2/commit-meta", "POST", pin, pushPayload.toString(), 90000)
                     if (mmCode !in 200..299) {
                         val err = try { JSONObject(mmRaw).optString("error") } catch (_: Exception) { "" }
                         throw IOException(err.ifBlank { "Nepodařilo se uložit playlisty a statistiky na PC (HTTP $mmCode)." })
@@ -3477,37 +4287,236 @@ class LocalAppServer(private val appContext: Context) {
         }
     }
 
-    // ===================== ONLINE AUTO-TAG & BPM (MUSICBRAINZ + DEEZER + ITUNES) =====================
+    // ===================== PURE NATIVE 3-BAND MULTI-WINDOW BPM DETECTOR =====================
     private fun buildAutoTagStatusJson(): JSONObject = JSONObject()
         .put("state", autoTagState)
+        .put("mode", autoTagMode)
         .put("current", autoTagCurrent)
         .put("total", autoTagTotal)
+        .put("remaining", maxOf(0, autoTagTotal - autoTagCurrent))
         .put("currentTitle", autoTagCurrentTitle)
         .put("updated", autoTagUpdated)
         .put("skipped", autoTagSkipped)
         .put("failed", autoTagFailed)
         .put("error", autoTagError)
+        .put("cancelRequested", autoTagCancelRequested)
+        .put("pauseRequested", autoTagPauseRequested)
 
-    private fun cleanAutoTagPrimaryArtist(artist: String): String {
-        val a = artist.replace(Regex("\\s*-\\s*Topic$"), "").trim()
-        if (a.isEmpty()) return ""
-        val first = a.split(Regex("\\s*(?:,|;|&|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bwith\\b|/)\\s*", RegexOption.IGNORE_CASE))
-            .firstOrNull().orEmpty().trim()
-        return first.replace(Regex("\\s*\\([^)]*\\)"), "").trim()
+    private class BiquadLP(sampleRate: Double, cutoffHz: Double) {
+        private val b0: Double
+        private val b1: Double
+        private val b2: Double
+        private val a1: Double
+        private val a2: Double
+        private var x1 = 0.0
+        private var x2 = 0.0
+        private var y1 = 0.0
+        private var y2 = 0.0
+
+        init {
+            val fc = cutoffHz.coerceIn(20.0, sampleRate * 0.45)
+            val w0 = 2.0 * Math.PI * fc / sampleRate
+            val cosW0 = Math.cos(w0)
+            val sinW0 = Math.sin(w0)
+            val alpha = sinW0 / (2.0 * 0.70710678)
+            val a0 = 1.0 + alpha
+            b0 = ((1.0 - cosW0) * 0.5) / a0
+            b1 = (1.0 - cosW0) / a0
+            b2 = ((1.0 - cosW0) * 0.5) / a0
+            a1 = (-2.0 * cosW0) / a0
+            a2 = (1.0 - alpha) / a0
+        }
+
+        fun process(x: Double): Double {
+            val y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1; x1 = x
+            y2 = y1; y1 = y
+            return y
+        }
     }
 
-    private fun cleanAutoTagTitle(title: String): String {
-        var t = title.replace(Regex("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]"), " ")
-        t = t.replace(Regex("\\s+(?:feat\\.?|ft\\.?|with)\\s+.*$", RegexOption.IGNORE_CASE), "")
-        t = t.split(Regex("\\s*[|｜]\\s*")).firstOrNull().orEmpty()
-        t = t.split(Regex("\\s+l\\s+")).firstOrNull().orEmpty()
-        return t.replace(Regex("\\s+"), " ").trim()
+    private data class BpmWindowData(
+        val startSec: Double,
+        val fps: Double,
+        val onset: DoubleArray,
+        val kickOnset: DoubleArray,
+        val peakAcf: Double,
+        val acf: DoubleArray
+    )
+
+    private data class BpmDetectResult(val bpm: Int?, val offsetMs: Int, val confidence: Double)
+
+    private fun decodeAndAnalyzeWindow(
+        extractor: MediaExtractor,
+        codec: MediaCodec,
+        seekUs: Long,
+        targetFrames: Int,
+        initialSampleRate: Int,
+        initialChannels: Int
+    ): BpmWindowData? {
+        var sampleRate = maxOf(8000, initialSampleRate)
+        var channels = maxOf(1, initialChannels)
+        var hopSize = maxOf(256, Math.round(sampleRate * 0.01161).toInt())
+
+        if (seekUs > 0L) {
+            extractor.seekTo(seekUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        } else {
+            extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        }
+        try { codec.flush() } catch (_: Exception) {}
+
+        var lp180 = BiquadLP(sampleRate.toDouble(), 180.0)
+        var lp2000 = BiquadLP(sampleRate.toDouble(), 2000.0)
+
+        val eLow = DoubleArray(targetFrames)
+        val eMid = DoubleArray(targetFrames)
+        val eHigh = DoubleArray(targetFrames)
+        var frameCount = 0
+        var hopAccLow = 0.0
+        var hopAccMid = 0.0
+        var hopAccHigh = 0.0
+        var hopSamples = 0
+        var firstPtsUs = -1L
+
+        val info = MediaCodec.BufferInfo()
+        var inputDone = false
+        var outputDone = false
+        var loops = 0
+
+        while (!outputDone && frameCount < targetFrames && loops < 9000) {
+            loops++
+            if (!inputDone) {
+                val inIdx = codec.dequeueInputBuffer(5000)
+                if (inIdx >= 0) {
+                    val buf = codec.getInputBuffer(inIdx)
+                    val sz = if (buf != null) extractor.readSampleData(buf, 0) else -1
+                    if (sz < 0) {
+                        codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        inputDone = true
+                    } else {
+                        val st = extractor.sampleTime.coerceAtLeast(0L)
+                        codec.queueInputBuffer(inIdx, 0, sz, st, 0)
+                        extractor.advance()
+                    }
+                }
+            }
+            val outIdx = codec.dequeueOutputBuffer(info, 5000)
+            if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                val of = codec.outputFormat
+                if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    val newSr = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    if (newSr > 0 && newSr != sampleRate) {
+                        sampleRate = newSr
+                        hopSize = maxOf(256, Math.round(sampleRate * 0.01161).toInt())
+                        lp180 = BiquadLP(sampleRate.toDouble(), 180.0)
+                        lp2000 = BiquadLP(sampleRate.toDouble(), 2000.0)
+                    }
+                }
+                if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    channels = maxOf(1, of.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
+                }
+            } else if (outIdx >= 0) {
+                if (firstPtsUs < 0L && info.size > 0) {
+                    firstPtsUs = if (info.presentationTimeUs >= 0L) info.presentationTimeUs
+                    else extractor.sampleTime.coerceAtLeast(0L)
+                }
+                val buf = codec.getOutputBuffer(outIdx)
+                if (buf != null && info.size > 0) {
+                    buf.position(info.offset)
+                    buf.limit(info.offset + info.size)
+                    val sb = buf.order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                    val ch = maxOf(1, channels)
+                    val totalShorts = sb.remaining()
+                    var idx = 0
+                    while (idx + ch <= totalShorts && frameCount < targetFrames) {
+                        var mono = 0
+                        for (c in 0 until ch) mono += sb.get(idx + c).toInt()
+                        val x = (mono / ch) / 32768.0
+                        idx += ch
+                        val low = lp180.process(x)
+                        val midLow = lp2000.process(x)
+                        val mid = midLow - low
+                        val high = x - midLow
+                        hopAccLow += low * low
+                        hopAccMid += mid * mid
+                        hopAccHigh += high * high
+                        hopSamples++
+                        if (hopSamples >= hopSize) {
+                            eLow[frameCount] = Math.sqrt(hopAccLow / hopSamples)
+                            eMid[frameCount] = Math.sqrt(hopAccMid / hopSamples)
+                            eHigh[frameCount] = Math.sqrt(hopAccHigh / hopSamples)
+                            frameCount++
+                            hopAccLow = 0.0; hopAccMid = 0.0; hopAccHigh = 0.0
+                            hopSamples = 0
+                        }
+                    }
+                }
+                codec.releaseOutputBuffer(outIdx, false)
+                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+            }
+        }
+
+        if (frameCount < 180) return null
+        val fps = sampleRate.toDouble() / hopSize
+        val startSec = if (firstPtsUs > 0L) firstPtsUs / 1_000_000.0 else 0.0
+
+        val rawFlux = DoubleArray(frameCount)
+        val rawKick = DoubleArray(frameCount)
+        for (f in 1 until frameCount) {
+            val dLow = maxOf(0.0, Math.log(1.0 + 25.0 * eLow[f]) - Math.log(1.0 + 25.0 * eLow[f - 1]))
+            val dMid = maxOf(0.0, Math.log(1.0 + 25.0 * eMid[f]) - Math.log(1.0 + 25.0 * eMid[f - 1]))
+            val dHigh = maxOf(0.0, Math.log(1.0 + 25.0 * eHigh[f]) - Math.log(1.0 + 25.0 * eHigh[f - 1]))
+            rawKick[f] = dLow
+            rawFlux[f] = 0.50 * dLow + 0.35 * dMid + 0.15 * dHigh
+        }
+
+        val onset = DoubleArray(frameCount)
+        val kickOnset = DoubleArray(frameCount)
+        val halfWin = 7
+        var mean = 0.0
+        for (f in 0 until frameCount) {
+            val lo = maxOf(0, f - halfWin)
+            val hi = minOf(frameCount - 1, f + halfWin)
+            var sum = 0.0; var ksum = 0.0
+            val cnt = hi - lo + 1
+            for (k in lo..hi) { sum += rawFlux[k]; ksum += rawKick[k] }
+            val v = rawFlux[f] - (sum / cnt)
+            val kv = rawKick[f] - (ksum / cnt)
+            onset[f] = if (v > 0.0) v else 0.0
+            kickOnset[f] = if (kv > 0.0) kv else 0.0
+            mean += onset[f]
+        }
+        mean /= frameCount
+        val centered = DoubleArray(frameCount)
+        var varSum = 0.0
+        for (f in 0 until frameCount) {
+            val d = onset[f] - mean
+            centered[f] = d
+            varSum += d * d
+        }
+        val variance = varSum / frameCount
+        if (variance < 1e-9) return null
+
+        val minLag = Math.floor(fps * 60.0 / 200.0).toInt().coerceAtLeast(1)
+        val maxSearchLag = minOf(frameCount / 2 - 1, Math.ceil(fps * 60.0 / 55.0).toInt() * 4)
+        val maxBaseLag = minOf(maxSearchLag, Math.ceil(fps * 60.0 / 60.0).toInt())
+        val acf = DoubleArray(maxSearchLag + 1)
+        var peakAcf = 0.0
+        for (lag in minLag..maxSearchLag) {
+            val cnt = frameCount - lag
+            if (cnt <= 16) break
+            var corr = 0.0
+            for (f in 0 until cnt) corr += centered[f] * centered[f + lag]
+            val norm = (corr / cnt) / variance
+            acf[lag] = norm
+            if (lag <= maxBaseLag && norm > peakAcf) peakAcf = norm
+        }
+
+        return BpmWindowData(startSec, fps, onset, kickOnset, maxOf(0.0, peakAcf), acf)
     }
 
-    private data class LocalAudioFeatures(val bpm: Int, val rms: Double, val zcr: Double, val beatStrength: Double)
-
-    private fun analyzeLocalAudioFeatures(audioFile: File?): LocalAudioFeatures {
-        if (audioFile == null || !audioFile.exists() || !audioFile.isFile) return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
+    private fun analyzeAudioBpm(audioFile: File): BpmDetectResult {
+        if (!audioFile.exists() || !audioFile.isFile) return BpmDetectResult(null, 0, 0.0)
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -3519,145 +4528,131 @@ class LocalAppServer(private val appContext: Context) {
                 val mime = f.getString(MediaFormat.KEY_MIME) ?: ""
                 if (mime.startsWith("audio/")) { trackIdx = i; format = f; break }
             }
-            if (trackIdx < 0 || format == null) return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
+            if (trackIdx < 0 || format == null) return BpmDetectResult(null, 0, 0.0)
             extractor.selectTrack(trackIdx)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
-            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
-            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return BpmDetectResult(null, 0, 0.0)
+            val sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            val channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
-            if (durationUs > 40_000_000L) {
-                extractor.seekTo(18_000_000L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-            }
 
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
 
-            val targetFrames = 1500 // ~35 sec at ~43 fps
-            val energyList = DoubleArray(targetFrames)
-            var frameCount = 0
-            var hopSize = maxOf(256, (sampleRate * 0.0232).toInt())
-            var hopAccSq = 0.0
-            var hopSamples = 0
-            var totalSq = 0.0
-            var totalSamples = 0L
-            var totalZcr = 0L
-            var prevS = 0
+            val targetFrames = 2240 // ~26 sec at ~86 fps
+            val winHalfUs = 13_000_000L
+            val seekTargets = if (durationUs <= 45_000_000L) {
+                listOf(0L)
+            } else {
+                listOf(
+                    ((durationUs * 0.20).toLong() - winHalfUs).coerceAtLeast(0L),
+                    ((durationUs * 0.48).toLong() - winHalfUs).coerceAtLeast(0L),
+                    ((durationUs * 0.72).toLong() - winHalfUs).coerceAtLeast(0L)
+                )
+            }
 
-            val info = MediaCodec.BufferInfo()
-            var inputDone = false
-            var outputDone = false
-            var loops = 0
+            val windows = ArrayList<BpmWindowData>()
+            for (tUs in seekTargets) {
+                val wd = decodeAndAnalyzeWindow(extractor, codec, tUs, targetFrames, sampleRate, channels)
+                if (wd != null) windows.add(wd)
+            }
+            if (windows.isEmpty()) return BpmDetectResult(null, 0, 0.0)
 
-            while (!outputDone && frameCount < targetFrames && loops < 6000) {
-                loops++
-                if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(5000)
-                    if (inIdx >= 0) {
-                        val buf = codec.getInputBuffer(inIdx)
-                        val sz = if (buf != null) extractor.readSampleData(buf, 0) else -1
-                        if (sz < 0) {
-                            codec.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                            inputDone = true
-                        } else {
-                            codec.queueInputBuffer(inIdx, 0, sz, extractor.sampleTime, 0)
-                            extractor.advance()
+            val refFps = windows[0].fps
+            val minLag = Math.floor(refFps * 60.0 / 200.0).toInt().coerceAtLeast(1)
+            val maxLag = Math.ceil(refFps * 60.0 / 60.0).toInt()
+            val totalComb = DoubleArray(maxLag + 2)
+            var totalWeight = 0.0
+            var maxWindowPeak = 0.0
+            val hWeights = doubleArrayOf(0.50, 0.28, 0.14, 0.08)
+
+            for (wd in windows) {
+                val w = maxOf(0.05, wd.peakAcf)
+                if (wd.peakAcf > maxWindowPeak) maxWindowPeak = wd.peakAcf
+                totalWeight += w
+                for (lag in minLag..maxLag) {
+                    var sum = 0.0
+                    var wSum = 0.0
+                    for (h in 1..4) {
+                        val hl = lag * h
+                        if (hl < wd.acf.size) {
+                            sum += hWeights[h - 1] * maxOf(0.0, wd.acf[hl])
+                            wSum += hWeights[h - 1]
                         }
                     }
-                }
-                val outIdx = codec.dequeueOutputBuffer(info, 5000)
-                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    val of = codec.outputFormat
-                    if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
-                        sampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        hopSize = maxOf(256, (sampleRate * 0.0232).toInt())
-                    }
-                    if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = maxOf(1, of.getInteger(MediaFormat.KEY_CHANNEL_COUNT))
-                } else if (outIdx >= 0) {
-                    val buf = codec.getOutputBuffer(outIdx)
-                    if (buf != null && info.size > 0) {
-                        buf.position(info.offset)
-                        buf.limit(info.offset + info.size)
-                        val sb = buf.order(java.nio.ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                        val ch = maxOf(1, channels)
-                        val totalShorts = sb.remaining()
-                        var idx = 0
-                        while (idx + ch <= totalShorts && frameCount < targetFrames) {
-                            var mono = 0
-                            for (c in 0 until ch) mono += sb.get(idx + c).toInt()
-                            mono /= ch
-                            idx += ch
-                            val v = mono / 32768.0
-                            hopAccSq += v * v
-                            totalSq += v * v
-                            totalSamples++
-                            if ((mono >= 0 && prevS < 0) || (mono < 0 && prevS >= 0)) totalZcr++
-                            prevS = mono
-                            hopSamples++
-                            if (hopSamples >= hopSize) {
-                                energyList[frameCount++] = Math.sqrt(hopAccSq / hopSamples)
-                                hopAccSq = 0.0
-                                hopSamples = 0
-                            }
-                        }
-                    }
-                    codec.releaseOutputBuffer(outIdx, false)
-                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                    if (wSum > 0.0) totalComb[lag] += w * (sum / wSum)
                 }
             }
+            if (totalWeight <= 0.0) return BpmDetectResult(null, 0, 0.0)
+            for (lag in minLag..maxLag) totalComb[lag] /= totalWeight
 
-            if (frameCount < 100 || totalSamples < 1000L) return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
-            val rms = Math.sqrt(totalSq / totalSamples)
-            val zcr = totalZcr.toDouble() / totalSamples
-
-            val onset = DoubleArray(frameCount)
-            var onsetMean = 0.0
-            for (f in 1 until frameCount) {
-                val d = Math.log(1.0 + 20.0 * energyList[f]) - Math.log(1.0 + 20.0 * energyList[f - 1])
-                onset[f] = if (d > 0.0) d else 0.0
-                onsetMean += onset[f]
-            }
-            onsetMean /= frameCount
-            var onsetVar = 0.0
-            for (f in 0 until frameCount) {
-                val dv = onset[f] - onsetMean
-                onset[f] = dv
-                onsetVar += dv * dv
-            }
-            if (onsetVar < 1e-9) return LocalAudioFeatures(0, rms, zcr, 0.0)
-
-            val fps = sampleRate.toDouble() / hopSize
-            val minLag = Math.floor(fps * 60.0 / 185.0).toInt().coerceAtLeast(1)
-            val maxLag = minOf(frameCount / 2 - 1, Math.ceil(fps * 60.0 / 68.0).toInt())
-            var bestScore = -1.0
             var bestLag = minLag
-            var rawMaxCorr = 0.0
-
+            var bestScore = -1.0
             for (lag in minLag..maxLag) {
-                var corr = 0.0
-                val cnt = frameCount - lag
-                for (f in 0 until cnt) corr += onset[f] * onset[f + lag]
-                val normCorr = (corr / cnt) / (onsetVar / frameCount)
-                if (normCorr > rawMaxCorr) rawMaxCorr = normCorr
-                val candBpm = 60.0 * fps / lag
-                val logDist = Math.log(candBpm / 118.0)
-                val prior = Math.exp(-0.5 * (logDist / 0.42) * (logDist / 0.42))
-                var harm = 0.0
-                if (lag * 2 < frameCount / 2) {
-                    var c2 = 0.0
-                    val cnt2 = frameCount - lag * 2
-                    for (f in 0 until cnt2) c2 += onset[f] * onset[f + lag * 2]
-                    harm = (c2 / cnt2) / (onsetVar / frameCount)
-                }
-                val score = (normCorr + 0.35 * maxOf(0.0, harm)) * prior
+                val candBpm = 60.0 * refFps / lag
+                val logDist = Math.log(candBpm / 120.0)
+                val prior = Math.exp(-0.5 * (logDist / 0.45) * (logDist / 0.45))
+                val score = totalComb[lag] * prior
                 if (score > bestScore) { bestScore = score; bestLag = lag }
             }
-            var bpm = Math.round(60.0 * fps / bestLag).toInt()
-            while (bpm in 1..71) bpm *= 2
-            while (bpm > 182) bpm = Math.round(bpm / 2.0).toInt()
-            return LocalAudioFeatures(bpm, rms, zcr, maxOf(0.0, rawMaxCorr))
+
+            var baseComb = totalComb[bestLag]
+            if (bestLag * 2 <= maxLag) {
+                val halfBpm = 60.0 * refFps / (bestLag * 2)
+                if (halfBpm >= 65.0 && totalComb[bestLag * 2] > baseComb * 1.12) {
+                    bestLag *= 2; baseComb = totalComb[bestLag]
+                }
+            }
+            val halfLag = bestLag / 2
+            if (halfLag >= minLag) {
+                val dblBpm = 60.0 * refFps / halfLag
+                if (dblBpm <= 190.0 && totalComb[halfLag] > baseComb * 1.12) {
+                    bestLag = halfLag; baseComb = totalComb[bestLag]
+                }
+            }
+
+            val confidence = Math.round(maxOf(maxWindowPeak, baseComb) * 1000.0) / 1000.0
+            if (confidence < 0.06) return BpmDetectResult(null, 0, confidence)
+
+            var delta = 0.0
+            if (bestLag > minLag && bestLag < maxLag) {
+                val yL = totalComb[bestLag - 1]
+                val yC = totalComb[bestLag]
+                val yR = totalComb[bestLag + 1]
+                val denom = yL - 2.0 * yC + yR
+                if (Math.abs(denom) > 1e-12) {
+                    delta = (0.5 * (yL - yR) / denom).coerceIn(-0.5, 0.5)
+                }
+            }
+
+            val bpm = Math.round(60.0 * refFps / (bestLag + delta)).toInt().coerceIn(40, 240)
+            val bins = 64
+            val beatPeriod = 60.0 / bpm
+            val phase = DoubleArray(bins)
+            for (wd in windows) {
+                for (f in wd.onset.indices) {
+                    val e = 0.65 * wd.kickOnset[f] + 0.35 * wd.onset[f]
+                    if (e <= 0.0) continue
+                    val t = wd.startSec + f / wd.fps
+                    var ph = (t % beatPeriod) / beatPeriod
+                    if (ph < 0.0) ph += 1.0
+                    val bi = (ph * bins).toInt() % bins
+                    phase[bi] += e
+                }
+            }
+            var bestBin = 0
+            var bestBinVal = -1.0
+            for (b in 0 until bins) {
+                val sv = 0.25 * phase[(b + bins - 1) % bins] + 0.5 * phase[b] + 0.25 * phase[(b + 1) % bins]
+                if (sv > bestBinVal) { bestBinVal = sv; bestBin = b }
+            }
+            val beatMs = Math.round(beatPeriod * 1000.0).toInt()
+            val offsetMs = Math.round(((bestBin + 0.5) / bins) * beatPeriod * 1000.0).toInt()
+                .coerceIn(0, maxOf(0, beatMs - 1))
+
+            return BpmDetectResult(bpm, offsetMs, confidence)
         } catch (_: Exception) {
-            return LocalAudioFeatures(0, 0.0, 0.0, 0.0)
+            return BpmDetectResult(null, 0, 0.0)
         } finally {
             try { codec?.stop() } catch (_: Exception) {}
             try { codec?.release() } catch (_: Exception) {}
@@ -3665,120 +4660,83 @@ class LocalAppServer(private val appContext: Context) {
         }
     }
 
-    private fun findSongMoodsAndBpm(
-        title: String,
-        artist: String,
-        respectRateLimit: Boolean,
-        audioFile: File? = null
-    ): JSONObject {
-        val cleanTitle = cleanAutoTagTitle(title).ifEmpty { title.trim() }
-        val cleanArtist = cleanAutoTagPrimaryArtist(artist)
-        val sources = LinkedHashSet<String>()
-        var bpm = 0
-
-        // 1. Deezer API (accurate track BPM, with title-only fallback)
-        if (cleanTitle.isNotEmpty()) {
-            try {
-                val queries = ArrayList<String>()
-                if (cleanArtist.isNotEmpty()) queries.add("$cleanArtist $cleanTitle")
-                queries.add(cleanTitle)
-                var firstHit: JSONObject? = null
-                for (dzQ in queries) {
-                    val dzRaw = httpGet("https://api.deezer.com/search?q=${urlEnc(dzQ)}&limit=3", emptyMap(), 6500)
-                    if (dzRaw != null) {
-                        val data = JSONObject(dzRaw).optJSONArray("data")
-                        if (data != null && data.length() > 0) {
-                            firstHit = data.getJSONObject(0)
-                            break
-                        }
-                    }
-                }
-                val trackId = firstHit?.optLong("id", 0L) ?: 0L
-                if (trackId > 0L) {
-                    val trRaw = httpGet("https://api.deezer.com/track/$trackId", emptyMap(), 6500)
-                    if (trRaw != null) {
-                        val b = JSONObject(trRaw).optDouble("bpm", 0.0)
-                        if (b > 30.0) {
-                            bpm = Math.round(b).toInt()
-                            sources.add("Deezer")
-                        }
-                    }
-                }
-            } catch (_: Exception) {}
-        }
-
-        // 2. Native Android MediaCodec Audio DSP fallback when Deezer has no BPM
-        if (bpm <= 0 && audioFile != null) {
-            val feat = analyzeLocalAudioFeatures(audioFile)
-            if (feat.bpm > 0) {
-                bpm = feat.bpm
-                sources.add("Audio DSP")
-            }
-        }
-
-        return JSONObject()
-            .put("moods", JSONArray())
-            .put("bpm", bpm)
-            .put("source", sources.joinToString(" + "))
-    }
-
-    private fun startAutoTagAll(onlyMissing: Boolean, overwrite: Boolean) {
+    private fun startBpmBatch(mode: String) {
         autoTagState = "running"
+        autoTagMode = mode
         autoTagCurrent = 0
         autoTagTotal = 0
-        autoTagCurrentTitle = "Spouštím zjišťování BPM..."
+        autoTagCurrentTitle = "Spouštím BPM detektor..."
         autoTagUpdated = 0
         autoTagSkipped = 0
         autoTagFailed = 0
         autoTagError = ""
         autoTagCancelRequested = false
+        autoTagPauseRequested = false
 
         DownloadForegroundService.update(
-            appContext, "autotag", "Pulse – Auto-BPM",
+            appContext, "autotag", "Pulse – BPM Detektor",
             "Připravuji skladby...", 0, 0, true
         )
 
         val pool = executor ?: return
         pool.execute {
             try {
-                val snapshot = synchronized(jsonLock) { readJsonArray(songsJsonFile) }
-                autoTagTotal = snapshot.length()
-                for (i in 0 until snapshot.length()) {
+                val snapshotAll = synchronized(jsonLock) { readJsonArray(songsJsonFile) }
+                val targets = ArrayList<JSONObject>()
+                for (i in 0 until snapshotAll.length()) {
+                    val item = snapshotAll.getJSONObject(i)
+                    val hasBpm = parseBpmOrNull(item, "bpm") != null
+                    if (mode == "missing" && hasBpm) continue
+                    targets.add(item)
+                }
+                autoTagTotal = targets.size
+                for (i in targets.indices) {
+                    while (autoTagPauseRequested && !autoTagCancelRequested) {
+                        autoTagState = "paused"
+                        DownloadForegroundService.update(
+                            appContext, "autotag", "BPM Detektor pozastaven ($autoTagCurrent/$autoTagTotal)",
+                            autoTagCurrentTitle, autoTagCurrent, autoTagTotal, false
+                        )
+                        try { Thread.sleep(200) } catch (_: Exception) {}
+                    }
                     if (autoTagCancelRequested) break
+                    autoTagState = "running"
+
                     autoTagCurrent = i + 1
-                    val item = snapshot.getJSONObject(i)
+                    val item = targets[i]
                     val sid = item.optString("id")
                     val title = item.optString("title", "Skladba ${i + 1}")
                     val artist = item.optString("artist", "")
                     autoTagCurrentTitle = if (artist.isNotBlank()) "$artist – $title" else title
 
                     DownloadForegroundService.update(
-                        appContext, "autotag", "Auto-BPM ($autoTagCurrent/$autoTagTotal)",
+                        appContext, "autotag", "BPM Detektor ($autoTagCurrent/$autoTagTotal)",
                         autoTagCurrentTitle, autoTagCurrent, autoTagTotal, false
                     )
-
-                    if (onlyMissing && item.optInt("bpm", 0) > 0) {
-                        autoTagSkipped++
-                        continue
-                    }
 
                     try {
                         val afStr = item.optString("audioFile", "").trim()
                         val audioFileObj = if (afStr.isNotEmpty() && afStr != "null") {
                             File(appContext.filesDir, afStr.removePrefix("/")).takeIf { it.exists() && it.isFile }
                         } else null
-                        val res = findSongMoodsAndBpm(title, artist, false, audioFileObj)
+                        if (audioFileObj == null) {
+                            autoTagSkipped++
+                            continue
+                        }
+                        val det = analyzeAudioBpm(audioFileObj)
                         if (autoTagCancelRequested) break
-                        val foundBpm = res.optInt("bpm", 0)
-                        if (foundBpm > 0) {
+                        if (det.bpm != null) {
                             synchronized(jsonLock) {
                                 val arr = readJsonArray(songsJsonFile)
+                                val nowMs = System.currentTimeMillis()
                                 for (k in 0 until arr.length()) {
                                     val target = arr.getJSONObject(k)
                                     if (target.optString("id") == sid) {
-                                        if (overwrite || target.optInt("bpm", 0) <= 0) {
-                                            target.put("bpm", foundBpm)
-                                        }
+                                        target.put("bpm", det.bpm)
+                                        target.put("bpmOffsetMs", det.offsetMs)
+                                        target.put("bpmSource", "audio-dsp")
+                                        target.put("bpmVerified", false)
+                                        target.put("bpmUpdatedAt", nowMs)
                                         break
                                     }
                                 }
@@ -3794,9 +4752,11 @@ class LocalAppServer(private val appContext: Context) {
                 }
                 autoTagCurrentTitle = if (autoTagCancelRequested) "Zrušeno" else "Hotovo"
                 autoTagState = if (autoTagCancelRequested) "cancelled" else "done"
+                autoTagPauseRequested = false
             } catch (e: Exception) {
-                autoTagError = e.message ?: "Zjišťování BPM selhalo."
+                autoTagError = e.message ?: "Detekce BPM selhala."
                 autoTagState = if (autoTagCancelRequested) "cancelled" else "error"
+                autoTagPauseRequested = false
             } finally {
                 if (plImportState != "running" && syncState != "running") {
                     DownloadForegroundService.stop(appContext)

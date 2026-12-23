@@ -1,4 +1,19 @@
-const OFFLINE_CACHE = "song-app-offline-v1";
+const OFFLINE_CACHE = "song-app-offline-v2";
+if (typeof caches !== "undefined" && caches.delete) {
+  caches.delete("song-app-offline-v1").catch(() => {});
+}
+
+function getValidBpm(song) {
+  const raw = song?.bpm;
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Math.round(Number(raw));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function formatBpmText(song) {
+  const b = getValidBpm(song);
+  return b ? `${b} BPM` : "— BPM";
+}
 const DEFAULT_SETTINGS = {
   lightweightMode: false,
   autoBackgroundLw: true,
@@ -6,7 +21,15 @@ const DEFAULT_SETTINGS = {
   lwStaticColors: false,
   lwVisualizer: "off",
   lwTextOnlyFs: false,
+  lwKeepAnimations: false,
+  lwKeepFsBlur: false,
+  lwCompactList: false,
+  lwLyricInterval: 250,
+  lwAutoOnLag: "throttle",
   amoledBlack: false,
+  uiDensity: "comfortable",
+  showPlayTimeBadges: true,
+  showBpmBadges: false,
   themeMode: "color-dynamic-dark",
   dynamicColor: true,
   visualizerMode: "background",
@@ -16,7 +39,12 @@ const DEFAULT_SETTINGS = {
   customGradient: null,
   songGradients: {},
   autoScrollLyrics: true,
+  showLyricTimestamps: true,
+  keepScreenAwake: true,
   loudnessNormalize: false,
+  eqPreset: "flat",
+  smoothFadePause: false,
+  autoPlayNext: true,
   mediaSession: true,
   pauseOnDisconnect: true,
   hapticFeedback: true,
@@ -49,6 +77,25 @@ const DEFAULT_SETTINGS = {
   githubToken: "",
   syncPcUrl: "",
   syncPin: "",
+  lyricCardPrefs: {
+    style: "dynamic",
+    ratio: "square",
+    layout: "classic",
+    font: "sans",
+    align: "left",
+    fontScale: "auto",
+    bgTone: "balanced",
+    grain: false,
+    showCover: true,
+    coverShape: "rounded",
+    showQuotes: false,
+    showWatermark: true,
+    watermarkText: "PULSE",
+    showMeta: false,
+    langMode: "auto",
+    translateTitle: true,
+    focusLineMode: false,
+  },
 };
 
 const GRADIENTS = [
@@ -135,6 +182,28 @@ const SELECT_OPTIONS = {
   lwVisualizer: [
     { value: "off", label: "Úplně vypnout", sub: "Nulová GPU zátěž (výchozí)" },
     { value: "simple15", label: "Jednoduchý (15 FPS)", sub: "Úsporný plochý EQ bez efektů" },
+  ],
+  lwLyricInterval: [
+    { value: "100", label: "Plynulá (100 ms)", sub: "Rychlejší zvýraznění řádků" },
+    { value: "250", label: "Vyvážená (250 ms)", sub: "Ideální poměr plynulosti a baterie" },
+    { value: "450", label: "Ultra úsporná (450 ms)", sub: "Minimum probuzení CPU" },
+  ],
+  lwAutoOnLag: [
+    { value: "off", label: "Vypnuto", sub: "Nikdy automaticky neomezovat" },
+    { value: "throttle", label: "Zpomalit vlny", sub: "Při poklesu FPS sníží frekvenci vln (výchozí)" },
+    { value: "auto-lw", label: "Automaticky zapnout LW", sub: "Při trvalém sekání přepne do Lightweight" },
+  ],
+  uiDensity: [
+    { value: "comfortable", label: "Komfortní", sub: "Vzdušný výchozí vzhled" },
+    { value: "compact", label: "Kompaktní", sub: "Více skladeb na displeji najednou" },
+  ],
+  eqPreset: [
+    { value: "flat", label: "Plochý", sub: "Originální zvuk bez úprav (0 % CPU)" },
+    { value: "bass", label: "Bass Boost", sub: "Výraznější basy (+5,5 dB)" },
+    { value: "club", label: "Hluboké basy", sub: "Silný sub-bass a čisté výšky" },
+    { value: "vocal", label: "Vokály & Lyrics", sub: "Vytáhne hlas do popředí" },
+    { value: "bright", label: "Čisté výšky", sub: "Větší detail ve výškách" },
+    { value: "night", label: "Noční poslech", sub: "Měkký zvuk šetrný k uším v noci" },
   ],
   defaultTranslationMode: [
     { value: "both", label: "Obojí", sub: "Originální text i překlad pod sebou" },
@@ -289,7 +358,11 @@ const state = {
   repeatMode: "off",
   loopA: null,
   loopB: null,
-  settings: { ...DEFAULT_SETTINGS, ...loadRawLocalSettings() },
+  settings: (() => {
+    const raw = loadRawLocalSettings();
+    const lc = raw.lyricCardPrefs && typeof raw.lyricCardPrefs === "object" ? raw.lyricCardPrefs : {};
+    return { ...DEFAULT_SETTINGS, ...raw, lyricCardPrefs: { ...DEFAULT_SETTINGS.lyricCardPrefs, ...lc } };
+  })(),
   selectedTranslateLang: "cs",
   translationCache: {},
   titleTranslationCache: {},
@@ -371,10 +444,14 @@ function formatLrcTime(sec) {
 
 const showCovers = () => !state.settings.lightweightMode || Boolean(state.settings.lwKeepCovers);
 
+function getCoverVersion(song) {
+  return String(song?._ts || song?.coverUpdatedAt || song?.metaUpdatedAt || song?.id || "");
+}
+
 function renderCoverHtml(song, iconSize = 26) {
   if (!showCovers()) return "";
   if (song && song.coverFile) {
-    return `<img class="cover-img" src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || song.id || "")}" alt="" decoding="async" />`;
+    return `<img class="cover-img" src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(getCoverVersion(song))}" alt="" decoding="async" />`;
   }
   return `<div class="cover-placeholder" style="width:100%;height:100%;background:${gradientFor(song?.id)};display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,0.78);">${ICONS.music(iconSize)}</div>`;
 }
@@ -585,7 +662,8 @@ function stopNativePoll() {
 function startNativePoll() {
   if (!USE_NATIVE_AUDIO || state.isBackground || document.hidden || !nativeAudio.playing || nativePollTimer) return;
   const lyricsActive = state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics");
-  const stepMs = state.settings.lightweightMode ? (lyricsActive ? 280 : 650) : 250;
+  const lwStep = Number(state.settings.lwLyricInterval || 250);
+  const stepMs = state.settings.lightweightMode ? (lyricsActive ? lwStep : Math.max(lwStep, 550)) : 250;
   nativePollTimer = setInterval(() => {
     if (state.isBackground || document.hidden || !nativeAudio.playing) { stopNativePoll(); return; }
     try {
@@ -618,6 +696,12 @@ window.onNativePlayerState = function (st) {
   if (typeof st.muted === "boolean") nativeAudio.muted = st.muted;
 
   state.playingId = newSongId;
+  if (songChanged && prevSongId && newSongId && sleepTimerTrackOnly) {
+    sleepTimerTrackOnly = false;
+    renderSleepTimerUI();
+    pausePlaybackForTimer();
+    showToast("Časovač vypnutí: přehrávání zastaveno");
+  }
   if (songChanged && newSongId) {
     state.selectedId = newSongId;
     state.parsedLyrics = null;
@@ -840,6 +924,7 @@ window.handleAndroidResume = function () {
 
 window.handleAndroidBack = function () {
   const sheets = [
+    "bpmTesterSheet",
     "lyricCardSheet",
     "quizSheet",
     "tournamentSheet",
@@ -866,6 +951,7 @@ window.handleAndroidBack = function () {
       else if (id === "tournamentSheet" && window.pulseFun) window.pulseFun.closeTournament();
       else if (id === "quizSheet" && window.pulseFun) window.pulseFun.closeQuiz();
       else if (id === "lyricCardSheet" && window.pulseFun) window.pulseFun.closeLyricCard();
+      else if (id === "bpmTesterSheet" && window.pulseFun) window.pulseFun.closeBpmTester();
       else el.classList.remove("open");
       return true;
     }
@@ -1405,6 +1491,13 @@ function closeConfirmSheet() {
 
 // ===================== NAVIGATION, SEARCH DRAWER & MENU =====================
 function switchTab(tabName) {
+  if (tabName === "Library" && state.activeTab === "Library") {
+    const lv = $("viewLibrary");
+    if (lv && lv.scrollTop > 40) {
+      lv.scrollTo({ top: 0, behavior: state.settings.lightweightMode ? "auto" : "smooth" });
+      return;
+    }
+  }
   const order = ["Library", "Playlists", "Settings"];
   const prevIdx = order.indexOf(state.activeTab);
   const nextIdx = order.indexOf(tabName);
@@ -1432,6 +1525,7 @@ function switchTab(tabName) {
     renderCoverGradientPicker();
     refreshStorageInfo();
   }
+  $("scrollTopBtn")?.classList.toggle("visible", tabName === "Library" && ($("viewLibrary")?.scrollTop || 0) > 420);
   saveUiSession();
 }
 
@@ -1553,10 +1647,10 @@ function updateBgTaskCorner(kind, st) {
       ? `${st.current}/${st.total} (${pct}%) • ${st.currentItem || ""}`
       : (st.summary || st.error || "Klepni pro detail");
   } else if (kind === "autotag") {
-    $("bgDlCornerTitle").textContent = st.state === "running" ? "Zjišťuji BPM..." : st.state === "done" ? "Auto-BPM dokončeno" : "Auto-BPM přerušeno";
-    $("bgDlCornerSub").textContent = st.state === "running"
+    $("bgDlCornerTitle").textContent = st.state === "running" ? "BPM Detektor" : st.state === "paused" ? "BPM pozastaven" : st.state === "done" ? "BPM detekce hotova" : "BPM přerušeno";
+    $("bgDlCornerSub").textContent = (st.state === "running" || st.state === "paused")
       ? `${st.current}/${st.total} (${pct}%) • ${st.currentTitle || ""}`
-      : st.state === "done" ? `Aktualizováno ${st.updated} skladeb` : (st.error || `Aktualizováno ${st.updated}`);
+      : st.state === "done" ? `Naměřeno ${st.updated} skladeb` : (st.error || `Naměřeno ${st.updated}`);
   } else {
     $("bgDlCornerTitle").textContent = st.state === "running" ? (st.playlistName || "Stahuji playlist...") : st.state === "done" ? `Staženo: ${st.playlistName}` : st.state === "cancelled" ? "Stahování zrušeno" : "Chyba stahování";
     $("bgDlCornerSub").textContent = st.state === "running"
@@ -1566,7 +1660,7 @@ function updateBgTaskCorner(kind, st) {
 
   clearTimeout(bgCornerHideTimer);
   if (st.state === "done" || st.state === "error" || st.state === "cancelled") {
-    const dismissUrl = kind === "sync" ? "/api/sync/dismiss" : kind === "autotag" ? "/api/auto-tag-dismiss" : "/api/playlist-import-dismiss";
+    const dismissUrl = kind === "sync" ? "/api/sync/dismiss" : kind === "autotag" ? "/api/bpm/batch/dismiss" : "/api/playlist-import-dismiss";
     bgCornerHideTimer = setTimeout(() => {
       if (lastCornerKind === kind) {
         fab.style.display = "none";
@@ -1801,7 +1895,13 @@ async function previewPcSync() {
     const r = await fetch("/api/sync/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, pin }) });
     const d = await r.json();
     if (!r.ok || d.error) throw new Error(d.error || "Nelze se připojit k PC.");
-    box.innerHTML = `Připojeno k <strong>${escapeHtml(d.pcApp || "PC")}</strong> (${d.pcSongCount} skladeb na PC, ${d.mobileSongCount} v mobilu)<br/>↓ Ke stažení z PC: <strong>${d.toDownload}</strong> • ↑ K nahrání na PC: <strong>${d.toUpload}</strong> • Shodných ke sloučení: <strong>${d.matched}</strong>`;
+    const parts = [
+      `↓ Nové z PC: <strong>${d.toDownload ?? 0}</strong>`,
+      `↑ Nové z mobilu: <strong>${d.toUpload ?? 0}</strong>`,
+      `⇄ BPM/metadata: <strong>${d.metaChanges ?? 0}</strong>`,
+      `🔧 Soubory k opravě: <strong>${d.fileRepairs ?? 0}</strong>`,
+    ];
+    box.innerHTML = `Připojeno k <strong>${escapeHtml(d.pcApp || "PC")}</strong> (Sync v${d.protocol || 2} · ${d.pcSongCount} na PC / ${d.mobileSongCount} v mobilu)<br/>${parts.join(" • ")}`;
     triggerHaptic("light");
   } catch (err) {
     box.textContent = `Chyba: ${err.message}`;
@@ -1817,7 +1917,8 @@ async function startPcSync() {
   state.settings.syncPcUrl = url; state.settings.syncPin = pin; saveSettings(true);
   $("syncStartBtn").disabled = true; $("syncStartBtn").textContent = "Spouštím...";
   $("syncStatusBox").style.display = "flex"; $("syncProgressFill").style.width = "8%";
-  $("syncStatusText").textContent = "Spouštím synchronizaci s PC...";
+  $("syncStatusText").textContent = "Spouštím Sync v2 s PC...";
+  if ($("syncErrorsBox")) { $("syncErrorsBox").style.display = "none"; $("syncErrorsBox").innerHTML = ""; }
   try {
     const r = await fetch("/api/sync/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url, pin, mode }) });
     const d = await r.json();
@@ -1841,29 +1942,52 @@ async function pollSyncStatus(onlyRunning = false) {
       return;
     }
     updateBgTaskCorner("sync", st);
-    const box = $("syncStatusBox"), txt = $("syncStatusText"), fill = $("syncProgressFill"), btn = $("syncStartBtn"), cancelBtn = $("syncCancelBtn");
+    const box = $("syncStatusBox"), txt = $("syncStatusText"), fill = $("syncProgressFill"), btn = $("syncStartBtn"), cancelBtn = $("syncCancelBtn"), errBox = $("syncErrorsBox");
+    const renderSyncErrors = (list) => {
+      if (!errBox) return;
+      if (Array.isArray(list) && list.length > 0) {
+        errBox.style.display = "block";
+        errBox.innerHTML = `<strong>Chyby (${list.length}):</strong><br/>` + list.map((e) => `• ${escapeHtml(e)}`).join("<br/>");
+      } else {
+        errBox.style.display = "none";
+        errBox.innerHTML = "";
+      }
+    };
+    const countsLine = `↓ ${st.downloaded || 0} • ↑ ${st.uploaded || 0} • ⇄ ${st.metaUpdated || 0} • opraveno: ${st.repaired || 0} • chyby: ${st.failed || 0}`;
     if (st.state === "running") {
       box.style.display = "flex";
       const pct = st.total > 0 ? Math.min(99, Math.round((st.current / st.total) * 100)) : 10;
       fill.style.width = `${pct}%`;
-      txt.textContent = `${st.phase || "Synchronizuji"}: ${st.current}/${st.total} — ${st.currentItem || ""}`;
+      txt.innerHTML = `${escapeHtml(st.phase || "Synchronizuji")}: ${st.current}/${st.total} (${pct}%) — ${escapeHtml(st.currentItem || "")}<br/><span style="color:var(--text-secondary);font-size:0.73rem;">${countsLine}</span>`;
       btn.disabled = true; btn.textContent = "Synchronizuji...";
       if (cancelBtn) cancelBtn.style.display = "inline-flex";
+      renderSyncErrors(st.errors);
       if (!syncPollTimer) syncPollTimer = setInterval(() => pollSyncStatus(false), 1000);
     } else if (st.state === "done" || st.state === "error" || st.state === "cancelled") {
       clearInterval(syncPollTimer); syncPollTimer = null;
       if (cancelBtn) cancelBtn.style.display = "none";
       box.style.display = "flex";
       fill.style.width = st.state === "done" ? "100%" : "0%";
-      txt.textContent = st.state === "done" ? `Hotovo! ${st.summary || ""}` : st.state === "cancelled" ? `Synchronizace zrušena (uloženo ${st.downloaded || 0}↓ / ${st.uploaded || 0}↑).` : `Chyba: ${st.error}`;
+      txt.innerHTML = st.state === "done"
+        ? `Hotovo! ${escapeHtml(st.summary || "")}<br/><span style="color:var(--text-secondary);font-size:0.73rem;">${countsLine}</span>`
+        : st.state === "cancelled"
+          ? `Synchronizace zrušena (${countsLine}).`
+          : `Chyba: ${escapeHtml(st.error || "neznámá chyba")}`;
       btn.disabled = false; btn.textContent = syncActionBtnLabel(state.pcSyncMode || "merge");
-      if (st.state === "done" || (st.state === "cancelled" && (st.downloaded || 0) > 0)) {
+      renderSyncErrors(st.errors);
+      if (st.state === "done" || (st.state === "cancelled" && ((st.downloaded || 0) > 0 || (st.repaired || 0) > 0))) {
+        coverPaletteCache.clear();
+        dynamicColorCache.clear();
+        lastAppliedColorKey = "";
         await refreshSongsAndPlaylistsOnly();
         try { const sr = await fetch("/api/stats"); if (sr.ok) state.stats = await sr.json(); } catch {}
+        if (typeof updateAutoTagCoverageBadge === "function") updateAutoTagCoverageBadge();
         updateSettingsStatsPreview();
+        renderNowPlaying();
+        applyDynamicColor(getSongById(state.playingId || state.selectedId));
         if (st.state === "done") {
-          const failTxt = st.failed > 0 ? `, selhalo: ${st.failed}` : "";
-          showToast(`Synchronizace hotova (${st.downloaded}↓ / ${st.uploaded}↑${failTxt})`, st.failed > 0);
+          const failTxt = st.failed > 0 ? `, chyby: ${st.failed}` : "";
+          showToast(`Sync v2 hotov (${st.downloaded || 0}↓ / ${st.uploaded || 0}↑ / ${st.metaUpdated || 0}⇄${failTxt})`, (st.failed || 0) > 0);
         }
       }
     }
@@ -1911,6 +2035,7 @@ function songRowHtml(song, opts = {}) {
         </div>
         <div class="row-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")}${song.album ? ` • ${escapeHtml(song.album)}` : ""}</div>
         <div class="row-badges">
+          ${state.settings.showBpmBadges ? `<span class="tiny-badge bpm-badge${getValidBpm(song) ? "" : " bpm-empty"}">${escapeHtml(formatBpmText(song))}</span>` : ""}
           ${hasLrc ? `<span class="tiny-badge synced">LRC</span>` : hasLyrics ? `<span class="tiny-badge">Lyrics</span>` : ""}
           ${timeBadge}
         </div>
@@ -1993,7 +2118,7 @@ function renderPlaylists() {
       return `
         <div class="playlist-card" data-open-pl="${escapeHtml(pl.id)}">
           <div class="playlist-thumb" style="background:${gradientFor(pl.id)};color:rgba(255,255,255,0.85);">
-            ${firstCover && showCovers() ? `<img class="cover-img" src="${escapeHtml(firstCover.coverFile)}?v=${encodeURIComponent(firstCover._ts || firstCover.id || "")}" alt="" decoding="async" />` : (isSmart ? ICONS.sparkle(22) : ICONS.music(22))}
+            ${firstCover && showCovers() ? `<img class="cover-img" src="${escapeHtml(firstCover.coverFile)}?v=${encodeURIComponent(getCoverVersion(firstCover))}" alt="" decoding="async" />` : (isSmart ? ICONS.sparkle(22) : ICONS.music(22))}
           </div>
           <div class="playlist-meta">
             <div class="playlist-name ellipsis">${escapeHtml(pl.name)}${isSmart ? `<span class="smart-pl-badge">SMART</span>` : ""}</div>
@@ -2575,7 +2700,8 @@ function renderFsLyrics(force = false) {
   const displayTitle = getDisplaySongTitle(song);
   $("fsTitle").textContent = displayTitle;
   $("fsArtist").textContent = song.artist || "";
-  $("fsBgCover").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
+  const allowFsBg = !state.settings.lightweightMode || Boolean(state.settings.lwKeepFsBlur && !state.settings.lwTextOnlyFs);
+  $("fsBgCover").style.backgroundImage = song.coverFile && allowFsBg ? `url("${song.coverFile}?v=${encodeURIComponent(getCoverVersion(song))}")` : "none";
   $("fsCoverMini").innerHTML = renderCoverHtml(song, 18);
   const fvc = $("fsVinylCover"), fpc = $("fsPosterCover");
   const lwPlaceholder = (sz) => `<div class="cover-placeholder fs-lw-placeholder">${ICONS.music(sz)}</div>`;
@@ -2586,7 +2712,8 @@ function renderFsLyrics(force = false) {
   if ($("fsPosterMeta")) {
     const bits = [];
     if (song.album) bits.push(`<span class="fs-stage-pill">${escapeHtml(song.album)}</span>`);
-    if (song.bpm) bits.push(`<span class="fs-stage-pill">${Number(song.bpm)} BPM</span>`);
+    const bpmNum = getValidBpm(song);
+    if (bpmNum) bits.push(`<span class="fs-stage-pill">${bpmNum} BPM</span>`);
     $("fsPosterMeta").innerHTML = bits.join("");
   }
 
@@ -2707,7 +2834,7 @@ function openFsLyrics(styleOverride = null) {
   if (!song) { showToast("Nejprve vyber písničku.", true); return; }
   state.fsLyricsOpen = true;
   $("fsLyricsOverlay").classList.add("open");
-  setAndroidKeepScreenOn(true);
+  setAndroidKeepScreenOn(state.settings.keepScreenAwake !== false);
   vizSizeCache.delete("fsVisualizerCanvas");
   applyFsStyle(styleOverride || state.settings.fsStyle || state.settings.fsDefaultStyle || "lyrics");
   syncFsVizLabel();
@@ -2907,6 +3034,7 @@ function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true) {
   triggerHaptic("light");
 
   if (USE_NATIVE_AUDIO) {
+    applyDynamicColor(song);
     const qArg = queuePlaylistId === undefined ? "__KEEP__" : (queuePlaylistId || "");
     try { window.AndroidApp.nativePlaySong(id, qArg, Boolean(recordHistory)); } catch {}
     return;
@@ -3290,7 +3418,7 @@ function updateFsUpNextCard(curSec, durSec) {
     return;
   }
   const song = info.song;
-  const key = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${showCovers() ? 1 : 0}::${info.baseLabel}`;
+  const key = `${song.id}::${song.coverFile || ""}::${getCoverVersion(song)}::${showCovers() ? 1 : 0}::${info.baseLabel}`;
   if (lastFsUpNextKey !== key) {
     lastFsUpNextKey = key;
     $("fsUpNextTitle").textContent = song.title || "Bez názvu";
@@ -3351,7 +3479,7 @@ function renderPlayer() {
   if (song) {
     $("miniTitle").textContent = getDisplaySongTitle(song);
     $("miniArtist").textContent = song.artist || "Neznámý interpret";
-    const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${showCovers() ? 1 : 0}`;
+    const coverKey = `${song.id}::${song.coverFile || ""}::${getCoverVersion(song)}::${showCovers() ? 1 : 0}`;
     if ($("miniCover").dataset.coverKey !== coverKey) {
       $("miniCover").dataset.coverKey = coverKey;
       $("miniCover").innerHTML = renderCoverHtml(song, 20);
@@ -3382,13 +3510,14 @@ function renderNowPlaying() {
   if (!song) return;
 
   const st = getSongStat(song.id);
-  const bpmSuffix = Number(song.bpm || 0) > 0 ? `${Number(song.bpm)} BPM` : "";
+  const bpmNum = getValidBpm(song);
+  const bpmSuffix = bpmNum ? `${song.bpmVerified ? "✓ " : ""}${bpmNum} BPM` : "— BPM";
   const statSuffix = st.totalSeconds >= 60 ? formatListenMinutes(st.totalSeconds) : "";
   $("npTitle").textContent = getDisplaySongTitle(song);
   $("npArtist").textContent = [song.artist || "Neznámý interpret", song.album, statSuffix, bpmSuffix].filter(Boolean).join(" • ");
-  $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(song._ts || "")}")` : "none";
+  $("npBgBlur").style.backgroundImage = song.coverFile && !state.settings.lightweightMode ? `url("${song.coverFile}?v=${encodeURIComponent(getCoverVersion(song))}")` : "none";
 
-  const coverKey = `${song.id}::${song.coverFile || ""}::${song._ts || ""}::${showCovers() ? 1 : 0}`;
+  const coverKey = `${song.id}::${song.coverFile || ""}::${getCoverVersion(song)}::${showCovers() ? 1 : 0}`;
   const covBox = $("npCoverBox");
   if (covBox.dataset.coverKey !== coverKey) {
     covBox.dataset.coverKey = coverKey;
@@ -3439,8 +3568,27 @@ function applyLoudnessNormalization() {
   }
 }
 
+const EQ_PRESET_GAINS = {
+  flat: [0, 0, 0],
+  bass: [5.5, 0, 1],
+  club: [8, -1.5, 2],
+  vocal: [-2, 4, 2],
+  bright: [1, 0.5, 4.5],
+  night: [2, -1, -3.5],
+};
+let eqLowNode = null, eqMidNode = null, eqHighNode = null, graphHasEq = false;
+
+function applyEqPreset() {
+  if (!eqLowNode || !eqMidNode || !eqHighNode || !audioCtx) return;
+  const [lo, mid, hi] = EQ_PRESET_GAINS[state.settings.eqPreset || "flat"] || EQ_PRESET_GAINS.flat;
+  const t = audioCtx.currentTime;
+  eqLowNode.gain.setTargetAtTime(lo, t, 0.03);
+  eqMidNode.gain.setTargetAtTime(mid, t, 0.03);
+  eqHighNode.gain.setTargetAtTime(hi, t, 0.03);
+}
+
 function needsAudioGraphNow() {
-  if (Number(state.reverbPercent) > 0 || Boolean(state.settings.loudnessNormalize)) return true;
+  if (Number(state.reverbPercent) > 0 || Boolean(state.settings.loudnessNormalize) || (state.settings.eqPreset && state.settings.eqPreset !== "flat")) return true;
   if (state.isBackground || document.hidden) return false;
   if (state.settings.lightweightMode) return isLwSimpleVizActive();
   return (state.settings.visualizerMode || "background") !== "off";
@@ -3450,6 +3598,7 @@ function updateAudioGraphRouting() {
   if (!audioCtx || !sourceNode) return;
   const wantReverb = Number(state.reverbPercent) > 0;
   const wantComp = Boolean(state.settings.loudnessNormalize);
+  const wantEq = Boolean(state.settings.eqPreset && state.settings.eqPreset !== "flat");
   const wantAnalyser = !state.isBackground && !document.hidden && (
     state.settings.lightweightMode ? isLwSimpleVizActive() : (state.settings.visualizerMode || "background") !== "off"
   );
@@ -3457,6 +3606,11 @@ function updateAudioGraphRouting() {
   if (wantReverb && !convolverNode) {
     convolverNode = audioCtx.createConvolver();
     convolverNode.buffer = buildReverbImpulse(audioCtx, 2.0, 2.5);
+  }
+  if (wantEq && !eqLowNode) {
+    eqLowNode = audioCtx.createBiquadFilter(); eqLowNode.type = "lowshelf"; eqLowNode.frequency.value = 85;
+    eqMidNode = audioCtx.createBiquadFilter(); eqMidNode.type = "peaking"; eqMidNode.frequency.value = 1100; eqMidNode.Q.value = 1.0;
+    eqHighNode = audioCtx.createBiquadFilter(); eqHighNode.type = "highshelf"; eqHighNode.frequency.value = 8000;
   }
   if (wantComp && !compressorNode) {
     compressorNode = audioCtx.createDynamicsCompressor();
@@ -3469,14 +3623,16 @@ function updateAudioGraphRouting() {
     freqData = new Uint8Array(analyserNode.frequencyBinCount);
   }
 
-  if (wantReverb === graphHasConvolver && wantAnalyser === graphHasAnalyser && wantComp === graphHasCompressor) {
+  if (wantReverb === graphHasConvolver && wantAnalyser === graphHasAnalyser && wantComp === graphHasCompressor && wantEq === graphHasEq) {
     if (wantComp) applyLoudnessNormalization();
+    if (wantEq) applyEqPreset();
     return;
   }
   try { sourceNode.disconnect(); } catch {}
   try { dryGain.disconnect(); } catch {}
   try { wetGain.disconnect(); } catch {}
   if (convolverNode) { try { convolverNode.disconnect(); } catch {} }
+  if (eqLowNode) { try { eqLowNode.disconnect(); eqMidNode.disconnect(); eqHighNode.disconnect(); } catch {} }
   if (compressorNode) { try { compressorNode.disconnect(); } catch {} }
   if (normMakeupGain) { try { normMakeupGain.disconnect(); } catch {} }
   if (analyserNode) { try { analyserNode.disconnect(); } catch {} }
@@ -3491,6 +3647,12 @@ function updateAudioGraphRouting() {
     normMakeupGain.connect(tailNode);
     tailNode = compressorNode;
   }
+  if (wantEq) {
+    eqLowNode.connect(eqMidNode);
+    eqMidNode.connect(eqHighNode);
+    eqHighNode.connect(tailNode);
+    tailNode = eqLowNode;
+  }
 
   if (wantReverb) {
     sourceNode.connect(dryGain);
@@ -3504,6 +3666,8 @@ function updateAudioGraphRouting() {
   graphHasConvolver = wantReverb;
   graphHasAnalyser = wantAnalyser;
   graphHasCompressor = wantComp;
+  graphHasEq = wantEq;
+  if (wantEq) applyEqPreset();
   if (wantComp) applyLoudnessNormalization();
 }
 
@@ -3537,8 +3701,8 @@ function suspendAudioGraphSoon(immediate = false) {
       audioCtx.suspend().catch(() => {});
     }
   };
-  if (immediate) run();
-  else suspendCtxTimer = setTimeout(run, 1500);
+  if (immediate && Number(state.reverbPercent) === 0) run();
+  else suspendCtxTimer = setTimeout(run, Number(state.reverbPercent) > 0 ? 3200 : 1500);
 }
 
 function syncFxControlsOnly() {
@@ -3647,14 +3811,31 @@ function releaseCanvas(id) {
   vizSizeCache.delete(id);
 }
 
+let vizFadeAlpha = 0, vizFadeLastTs = 0, vizFadeCssVal = -1;
+const VIZ_FADE_IN_MS = 550, VIZ_FADE_OUT_MS = 900;
+function setVizFadeCss(a) {
+  const clamped = Math.max(0, Math.min(1, a));
+  const eased = Math.round((clamped * clamped * (3 - 2 * clamped)) * 1000) / 1000;
+  if (eased === vizFadeCssVal) return;
+  vizFadeCssVal = eased;
+  document.documentElement.style.setProperty("--viz-fade", String(eased));
+}
+function resetVizFadeImmediate() {
+  vizFadeAlpha = 0;
+  vizFadeLastTs = 0;
+  setVizFadeCss(0);
+}
+
 function clearVisualizers() {
   ["bgVisualizerCanvas", "npVisualizerCanvas", "fsVisualizerCanvas"].forEach((id) => {
     const c = $(id);
     if (c && c.width > 0) (vizCtxCache.get(id) || c.getContext("2d")).clearRect(0, 0, c.width, c.height);
   });
+  resetVizFadeImmediate();
 }
 
 function getAudioEnergyLevel() {
+  if (isAudioPaused()) return Math.max(0.03, vizSmoothEnergy * 0.92);
   if (!freqData || USE_NATIVE_AUDIO) return 0.42;
   let sum = 0;
   const count = Math.min(24, freqData.length);
@@ -3736,6 +3917,11 @@ let vizSmoothEnergy = 0.22;
 const vizSmoothBins = new Float32Array(64);
 
 function updateSmoothedAudioMobile(nowTs) {
+  if (isAudioPaused()) {
+    vizSmoothEnergy *= 0.92;
+    for (let i = 0; i < vizSmoothBins.length; i++) vizSmoothBins[i] *= 0.90;
+    return;
+  }
   const rawE = getAudioEnergyLevel();
   vizSmoothEnergy = vizSmoothEnergy * 0.82 + rawE * 0.18;
   const t = (nowTs || performance.now()) * 0.0024;
@@ -3752,106 +3938,136 @@ function updateSmoothedAudioMobile(nowTs) {
   }
 }
 
-function drawSmoothCurveMobile(ctx, pts) {
-  if (pts.length < 2) return;
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 0; i < pts.length - 1; i++) {
-    const mx = (pts[i].x + pts[i + 1].x) * 0.5;
-    const my = (pts[i].y + pts[i + 1].y) * 0.5;
-    ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
-  }
-  const last = pts[pts.length - 1];
-  ctx.lineTo(last.x, last.y);
-}
+const HORIZON_STEPS_M = 30;
+const HORIZON_X_M = new Float32Array(HORIZON_STEPS_M + 1);
+const HORIZON_Y_M = new Float32Array(HORIZON_STEPS_M + 1);
+const vizLayerGradCacheM = new Map();
+const PARTICLE_ORBS_M = Array.from({ length: 6 }, (_, i) => ({
+  s1: ((Math.sin((i + 1) * 19.19) * 43758.5) % 1 + 1) % 1,
+  s2: ((Math.cos((i + 1) * 37.73) * 24634.6) % 1 + 1) % 1,
+  spd: 0.22 + (i % 4) * 0.1,
+  radK: 0.11 + (i % 4) * 0.045,
+}));
+const PARTICLE_MOTES_M = Array.from({ length: 18 }, (_, i) => ({
+  s1: ((Math.sin((i + 11) * 12.9898) * 43758.5453) % 1 + 1) % 1,
+  s2: ((Math.cos((i + 11) * 78.233) * 24634.6345) % 1 + 1) % 1,
+  spd: 0.45 + (i % 5) * 0.18,
+  rBase: 1.4 + (i % 3) * 0.85,
+}));
+let lastLyricCheckTsM = 0;
 
-function drawHorizonLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs) {
+function drawHorizonLayer(id, ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs) {
   updateSmoothedAudioMobile(nowTs);
   const t = (nowTs || performance.now()) * 0.0018;
   const e = vizSmoothEnergy;
-  const layers = [
-    { baseY: h * (isFs ? 0.68 : 0.72), amp: h * (0.024 + e * 0.05), cycles: 3, speed: 1.0, color: rgb1, fillA: Math.min(0.42, alpha * 1.2), strokeA: Math.min(0.85, alpha * 2.1), lw: 2.0 },
-    { baseY: h * (isFs ? 0.76 : 0.80), amp: h * (0.02 + e * 0.044), cycles: 5, speed: -1.25, color: rgb2, fillA: Math.min(0.36, alpha * 1.0), strokeA: Math.min(0.75, alpha * 1.85), lw: 1.7 },
-    { baseY: h * (isFs ? 0.84 : 0.87), amp: h * (0.016 + e * 0.034), cycles: 7, speed: 1.55, color: rgb1, fillA: Math.min(0.32, alpha * 0.85), strokeA: Math.min(0.65, alpha * 1.55), lw: 1.3 },
-  ];
-  const steps = 36;
-  for (let li = 0; li < layers.length; li++) {
-    const ly = layers[li];
-    const pts = [];
-    for (let s = 0; s <= steps; s++) {
-      const nx = s / steps, x = nx * w;
-      const bi = Math.min(31, Math.floor(Math.abs(nx - 0.5) * 2 * 26));
+  const baseYs = isFs ? [0.68, 0.76, 0.84] : [0.72, 0.80, 0.87];
+  const cyclesArr = [3, 5, 7];
+  const speedsArr = [1.0, -1.25, 1.55];
+  const ampK = [0.024 + e * 0.05, 0.02 + e * 0.044, 0.016 + e * 0.034];
+  const cols = [rgb1, rgb2, rgb1];
+  const strokeA = [Math.min(0.85, alpha * 2.1), Math.min(0.75, alpha * 1.85), Math.min(0.65, alpha * 1.55)];
+  const lws = [1.6, 1.3, 1.0];
+
+  const gKey = `hm|${id}|${h}|${rgb1}|${rgb2}|${alpha.toFixed(2)}|${isFs ? 1 : 0}`;
+  let grads = vizLayerGradCacheM.get(gKey);
+  if (!grads) {
+    const fillA = [Math.min(0.42, alpha * 1.2), Math.min(0.36, alpha * 1.0), Math.min(0.32, alpha * 0.85)];
+    grads = baseYs.map((by, idx) => {
+      const g = ctx.createLinearGradient(0, h * (by - 0.12), 0, h);
+      g.addColorStop(0, `rgba(${cols[idx]}, ${fillA[idx].toFixed(3)})`);
+      g.addColorStop(1, `rgba(${cols[idx]}, 0.01)`);
+      return g;
+    });
+    if (vizLayerGradCacheM.size > 20) vizLayerGradCacheM.clear();
+    vizLayerGradCacheM.set(gKey, grads);
+  }
+
+  for (let li = 0; li < 3; li++) {
+    const baseY = h * baseYs[li], amp = h * ampK[li], cyc = cyclesArr[li], spd = speedsArr[li];
+    for (let s = 0; s <= HORIZON_STEPS_M; s++) {
+      const nx = s / HORIZON_STEPS_M;
+      HORIZON_X_M[s] = nx * w;
+      const bi = Math.min(31, Math.floor(Math.abs(nx - 0.5) * 52));
       const spec = vizSmoothBins[bi] || 0;
-      const wave = Math.sin(nx * Math.PI * 2 * ly.cycles + t * ly.speed) * 0.62
-        + Math.sin(nx * Math.PI * 2 * (ly.cycles * 0.5) - t * ly.speed * 0.75) * 0.38;
-      const y = ly.baseY + wave * ly.amp * (0.55 + spec * 0.95) - spec * ly.amp * 0.45;
-      pts.push({ x, y });
+      const wave = Math.sin(nx * Math.PI * 2 * cyc + t * spd) * 0.62
+        + Math.sin(nx * Math.PI * cyc - t * spd * 0.75) * 0.38;
+      HORIZON_Y_M[s] = baseY + wave * amp * (0.55 + spec * 0.95) - spec * amp * 0.45;
     }
-    const g = ctx.createLinearGradient(0, ly.baseY - ly.amp * 1.6, 0, h);
-    g.addColorStop(0, `rgba(${ly.color}, ${ly.fillA.toFixed(3)})`);
-    g.addColorStop(1, `rgba(${ly.color}, 0.01)`);
 
     ctx.beginPath();
     ctx.moveTo(0, h);
-    ctx.lineTo(pts[0].x, pts[0].y);
-    for (let i = 0; i < pts.length - 1; i++) {
-      const mx = (pts[i].x + pts[i + 1].x) * 0.5;
-      const my = (pts[i].y + pts[i + 1].y) * 0.5;
-      ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+    ctx.lineTo(HORIZON_X_M[0], HORIZON_Y_M[0]);
+    for (let i = 0; i < HORIZON_STEPS_M; i++) {
+      ctx.quadraticCurveTo(HORIZON_X_M[i], HORIZON_Y_M[i], (HORIZON_X_M[i] + HORIZON_X_M[i + 1]) * 0.5, (HORIZON_Y_M[i] + HORIZON_Y_M[i + 1]) * 0.5);
     }
-    ctx.lineTo(w, pts[pts.length - 1].y);
+    ctx.lineTo(w, HORIZON_Y_M[HORIZON_STEPS_M]);
     ctx.lineTo(w, h);
     ctx.closePath();
-    ctx.fillStyle = g;
+    ctx.fillStyle = grads[li];
     ctx.fill();
 
     ctx.beginPath();
-    drawSmoothCurveMobile(ctx, pts);
-    ctx.strokeStyle = `rgba(${ly.color}, ${ly.strokeA.toFixed(3)})`;
-    ctx.lineWidth = ly.lw;
+    ctx.moveTo(HORIZON_X_M[0], HORIZON_Y_M[0]);
+    for (let i = 0; i < HORIZON_STEPS_M; i++) {
+      ctx.quadraticCurveTo(HORIZON_X_M[i], HORIZON_Y_M[i], (HORIZON_X_M[i] + HORIZON_X_M[i + 1]) * 0.5, (HORIZON_Y_M[i] + HORIZON_Y_M[i + 1]) * 0.5);
+    }
+    ctx.lineTo(HORIZON_X_M[HORIZON_STEPS_M], HORIZON_Y_M[HORIZON_STEPS_M]);
+    ctx.strokeStyle = `rgba(${cols[li]}, ${strokeA[li].toFixed(3)})`;
+    ctx.lineWidth = lws[li];
     ctx.stroke();
   }
 }
 
-function drawMirrorEqLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs) {
+function drawMirrorEqLayer(id, ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs) {
   updateSmoothedAudioMobile(nowTs);
   const halfBars = 18;
   const midX = w * 0.5;
   const midY = h * (isFs ? 0.74 : 0.78);
   const halfSpan = w * 0.48;
   const step = halfSpan / halfBars;
-  const barW = Math.max(3, step * 0.54);
+  const barW = Math.max(2.5, step * 0.54);
   const maxHalfH = h * (isFs ? 0.19 : 0.15);
 
-  const glow = ctx.createRadialGradient(midX, midY, 8, midX, midY, w * 0.48);
-  glow.addColorStop(0, `rgba(${rgb1}, ${(alpha * (0.35 + vizSmoothEnergy * 0.5)).toFixed(3)})`);
-  glow.addColorStop(1, "rgba(0,0,0,0)");
-  ctx.fillStyle = glow;
+  const gKey = `mm|${id}|${w}|${h}|${rgb1}|${rgb2}|${alpha.toFixed(2)}|${isFs ? 1 : 0}`;
+  let cached = vizLayerGradCacheM.get(gKey);
+  if (!cached) {
+    const glow = ctx.createRadialGradient(midX, midY, 6, midX, midY, w * 0.48);
+    glow.addColorStop(0, `rgba(${rgb1}, ${(alpha * 0.58).toFixed(3)})`);
+    glow.addColorStop(1, "rgba(0,0,0,0)");
+    const grad = ctx.createLinearGradient(0, midY - maxHalfH, 0, midY + maxHalfH);
+    grad.addColorStop(0, `rgba(${rgb2}, ${Math.min(0.88, alpha * 2.0).toFixed(3)})`);
+    grad.addColorStop(0.5, `rgba(${rgb1}, ${Math.min(0.95, alpha * 2.3).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(${rgb2}, ${Math.min(0.75, alpha * 1.6).toFixed(3)})`);
+    cached = { glow, grad };
+    if (vizLayerGradCacheM.size > 20) vizLayerGradCacheM.clear();
+    vizLayerGradCacheM.set(gKey, cached);
+  }
+
+  ctx.globalAlpha = 0.65 + vizSmoothEnergy * 0.55;
+  ctx.fillStyle = cached.glow;
   ctx.fillRect(0, midY - maxHalfH * 1.4, w, maxHalfH * 2.8);
+  ctx.globalAlpha = 1;
 
   ctx.fillStyle = `rgba(${rgb2}, ${(alpha * 0.55).toFixed(3)})`;
   ctx.fillRect(w * 0.02, midY - 0.75, w * 0.96, 1.5);
 
-  const grad = ctx.createLinearGradient(0, midY - maxHalfH, 0, midY + maxHalfH);
-  grad.addColorStop(0, `rgba(${rgb2}, ${Math.min(0.88, alpha * 2.0).toFixed(3)})`);
-  grad.addColorStop(0.5, `rgba(${rgb1}, ${Math.min(0.95, alpha * 2.3).toFixed(3)})`);
-  grad.addColorStop(1, `rgba(${rgb2}, ${Math.min(0.75, alpha * 1.6).toFixed(3)})`);
-  ctx.fillStyle = grad;
-
+  ctx.fillStyle = cached.grad;
+  ctx.beginPath();
   for (let i = 0; i < halfBars; i++) {
     const bi = Math.min(36, Math.floor((i / halfBars) * 32));
     const v = vizSmoothBins[bi] || 0;
-    const bh = Math.max(3, Math.pow(v, 1.08) * maxHalfH);
+    const bh = Math.max(2.5, Math.pow(v, 1.08) * maxHalfH);
     const dx = i * step + (step - barW) * 0.5;
     const r = Math.min(barW * 0.5, bh);
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(midX + dx, midY - bh, barW, bh * 2, r);
-    else ctx.rect(midX + dx, midY - bh, barW, bh * 2);
-    ctx.fill();
-    ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(midX - dx - barW, midY - bh, barW, bh * 2, r);
-    else ctx.rect(midX - dx - barW, midY - bh, barW, bh * 2);
-    ctx.fill();
+    if (ctx.roundRect) {
+      ctx.roundRect(midX + dx, midY - bh, barW, bh * 2, r);
+      ctx.roundRect(midX - dx - barW, midY - bh, barW, bh * 2, r);
+    } else {
+      ctx.rect(midX + dx, midY - bh, barW, bh * 2);
+      ctx.rect(midX - dx - barW, midY - bh, barW, bh * 2);
+    }
   }
+  ctx.fill();
 }
 
 function drawRingsLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
@@ -3871,8 +4087,8 @@ function drawRingsLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
   const count = 4;
   for (let i = 0; i < count; i++) {
     const phase = (t + i / count) % 1;
-    const r = Math.max(12, (0.06 + phase * 0.94) * maxR);
-    const bandW = Math.max(22, maxR * 0.085);
+    const r = Math.max(10, (0.06 + phase * 0.94) * maxR);
+    const bandW = Math.max(16, maxR * 0.085);
     const fade = Math.sin(phase * Math.PI);
     const rgb = i % 2 === 0 ? rgb1 : rgb2;
     const ringAlpha = fade * Math.min(0.5, alpha * (0.75 + e * 1.1));
@@ -3892,16 +4108,15 @@ function drawParticlesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
   updateSmoothedAudioMobile(nowTs);
   const t = (nowTs || performance.now()) * 0.00022;
   const e = vizSmoothEnergy;
+  const minDim = Math.min(w, h);
+  const oa = Math.min(0.42, alpha * (0.55 + e * 0.8));
 
-  for (let i = 0; i < 8; i++) {
-    const s1 = ((Math.sin((i + 1) * 19.19) * 43758.5) % 1 + 1) % 1;
-    const s2 = ((Math.cos((i + 1) * 37.73) * 24634.6) % 1 + 1) % 1;
-    const spd = 0.22 + (i % 4) * 0.1;
-    const py = ((s2 - t * spd) % 1.2 + 1.2) % 1.2 - 0.1;
-    const px = s1 + Math.sin(t * 2.0 + i * 1.4) * 0.06;
-    const rad = Math.min(w, h) * (0.11 + (i % 4) * 0.045) * (0.88 + e * 0.35);
+  for (let i = 0; i < PARTICLE_ORBS_M.length; i++) {
+    const o = PARTICLE_ORBS_M[i];
+    const py = ((o.s2 - t * o.spd) % 1.2 + 1.2) % 1.2 - 0.1;
+    const px = o.s1 + Math.sin(t * 2.0 + i * 1.4) * 0.06;
+    const rad = minDim * o.radK * (0.88 + e * 0.35);
     const rgb = i % 2 === 0 ? rgb1 : rgb2;
-    const oa = Math.min(0.42, alpha * (0.55 + e * 0.8));
     const cx = px * w, cy = py * h;
     const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, rad);
     g.addColorStop(0, `rgba(${rgb}, ${oa.toFixed(3)})`);
@@ -3913,18 +4128,20 @@ function drawParticlesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
     ctx.fill();
   }
 
-  for (let i = 0; i < 20; i++) {
-    const s1 = ((Math.sin((i + 11) * 12.9898) * 43758.5453) % 1 + 1) % 1;
-    const s2 = ((Math.cos((i + 11) * 78.233) * 24634.6345) % 1 + 1) % 1;
-    const spd = 0.45 + (i % 5) * 0.18;
-    const py = ((s2 - t * spd) % 1.06 + 1.06) % 1.06 - 0.03;
-    const px = s1 + Math.sin(t * 3.1 + i) * 0.025;
-    const r = (1.6 + (i % 3) * 1.1) * (0.85 + e * 0.5);
-    const rgb = i % 3 === 0 ? "255, 255, 255" : (i % 2 === 0 ? rgb1 : rgb2);
-    const ma = Math.min(0.75, alpha * (0.8 + e * 1.1));
-    ctx.fillStyle = `rgba(${rgb}, ${ma.toFixed(3)})`;
+  const ma = Math.min(0.75, alpha * (0.8 + e * 1.1)).toFixed(3);
+  const moteColors = [`rgba(255, 255, 255, ${ma})`, `rgba(${rgb2}, ${ma})`, `rgba(${rgb1}, ${ma})`];
+  for (let cIdx = 0; cIdx < 3; cIdx++) {
+    ctx.fillStyle = moteColors[cIdx];
     ctx.beginPath();
-    ctx.arc(px * w, py * h, r, 0, Math.PI * 2);
+    for (let i = cIdx; i < PARTICLE_MOTES_M.length; i += 3) {
+      const m = PARTICLE_MOTES_M[i];
+      const py = ((m.s2 - t * m.spd) % 1.06 + 1.06) % 1.06 - 0.03;
+      const px = m.s1 + Math.sin(t * 3.1 + i) * 0.025;
+      const r = m.rBase * (0.85 + e * 0.45);
+      const mx = px * w, my = py * h;
+      ctx.moveTo(mx + r, my);
+      ctx.arc(mx, my, r, 0, Math.PI * 2);
+    }
     ctx.fill();
   }
 }
@@ -3932,28 +4149,32 @@ function drawParticlesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs) {
 function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25, nowTs = 0) {
   const c = $(id);
   if (!c) return;
-  let w, h;
+  let cssW, cssH;
   if (id === "fsVisualizerCanvas") {
-    w = Math.max(1, window.innerWidth);
-    h = Math.max(1, window.innerHeight);
+    cssW = Math.max(1, window.innerWidth);
+    cssH = Math.max(1, window.innerHeight);
   } else {
     let sz = vizSizeCache.get(id);
     if (!sz || sz.w <= 0 || sz.h <= 0) {
       sz = { w: c.clientWidth, h: c.clientHeight };
       if (sz.w > 0 && sz.h > 0) vizSizeCache.set(id, sz);
     }
-    w = sz.w; h = sz.h;
+    cssW = sz.w; cssH = sz.h;
   }
-  if (!w || !h) return;
-  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; vizGradCache.delete(id); vizWaveGradCache.delete(id); }
+  if (!cssW || !cssH) return;
+  // Render at 0.55x internal resolution (max 540x720) — huge battery & GPU win on Android WebView
+  const scale = Math.min(0.55, 540 / Math.max(1, cssW), 720 / Math.max(1, cssH));
+  const w = Math.max(120, Math.round(cssW * scale));
+  const h = Math.max(120, Math.round(cssH * scale));
+  if (c.width !== w || c.height !== h) { c.width = w; c.height = h; vizGradCache.delete(id); vizWaveGradCache.delete(id); vizLayerGradCacheM.clear(); }
   let ctx = vizCtxCache.get(id);
-  if (!ctx) { ctx = c.getContext("2d"); vizCtxCache.set(id, ctx); }
+  if (!ctx) { ctx = c.getContext("2d", { alpha: true }); vizCtxCache.set(id, ctx); }
   ctx.clearRect(0, 0, w, h);
 
   const style = state.settings.visualizerStyle || "waves";
   const isFs = id === "fsVisualizerCanvas";
-  if (style === "horizon") { drawHorizonLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs); return; }
-  if (style === "mirror") { drawMirrorEqLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs); return; }
+  if (style === "horizon") { drawHorizonLayer(id, ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs); return; }
+  if (style === "mirror") { drawMirrorEqLayer(id, ctx, w, h, rgb1, rgb2, alpha, nowTs, isFs); return; }
   if (style === "rings") { drawRingsLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs); return; }
   if (style === "particles") { drawParticlesLayer(ctx, w, h, rgb1, rgb2, alpha, nowTs); return; }
   if (style === "glow") {
@@ -3987,7 +4208,7 @@ function drawBarsToCanvas(id, rgb1, rgb2, alpha = 0.25, nowTs = 0) {
     }
   } else {
     const t = (nowTs || performance.now()) * 0.0028;
-    const beat = 0.58 + 0.42 * Math.sin(t * 2.1);
+    const beat = (0.58 + 0.42 * Math.sin(t * 2.1)) * (0.2 + 0.8 * vizFadeAlpha);
     for (let i = 0; i < bars; i++) {
       const nx = i / (bars - 1);
       const env = Math.sin(nx * Math.PI);
@@ -4003,11 +4224,13 @@ function drawSimpleLwBars(id, rgb1, alpha, nowTs) {
   const c = $(id);
   if (!c) return;
   const isFs = id === "fsVisualizerCanvas";
-  const w = isFs ? window.innerWidth : (c.clientWidth || 0);
-  const h = isFs ? window.innerHeight : (c.clientHeight || 0);
-  if (w < 8 || h < 8) return;
+  const cw = isFs ? window.innerWidth : (c.clientWidth || 0);
+  const ch = isFs ? window.innerHeight : (c.clientHeight || 0);
+  if (cw < 8 || ch < 8) return;
+  const w = Math.min(360, Math.max(100, Math.round(cw * 0.4)));
+  const h = Math.min(280, Math.max(80, Math.round(ch * 0.4)));
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
-  const ctx = vizCtxCache.get(id) || c.getContext("2d");
+  const ctx = vizCtxCache.get(id) || c.getContext("2d", { alpha: true });
   vizCtxCache.set(id, ctx);
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = `rgba(${rgb1}, ${alpha})`;
@@ -4021,7 +4244,7 @@ function drawSimpleLwBars(id, rgb1, alpha, nowTs) {
     }
   } else {
     const t = (nowTs || performance.now()) * 0.0024;
-    const beat = 0.56 + 0.44 * Math.sin(t * 2.0);
+    const beat = (0.56 + 0.44 * Math.sin(t * 2.0)) * (0.2 + 0.8 * vizFadeAlpha);
     for (let i = 0; i < bars; i++) {
       const env = Math.sin((i / (bars - 1)) * Math.PI);
       const val = Math.max(0.06, Math.min(1, env * (0.5 + 0.35 * Math.sin(t * 1.8 + i * 0.6)) * beat));
@@ -4040,8 +4263,26 @@ function getVisualizerFrameIntervalMs() {
   return 32;
 }
 
+function isVizEnabledMobile() {
+  if (state.settings.lightweightMode) {
+    return isLwSimpleVizActive() && !(state.fsLyricsOpen && state.settings.lwTextOnlyFs);
+  }
+  const mode = state.settings.visualizerMode || "background";
+  if (mode === "off") return false;
+  if (state.fsLyricsOpen) return true;
+  if (state.npOpen && (mode === "player" || mode === "both")) return true;
+  if (!state.npOpen && (mode === "background" || mode === "both")) return true;
+  return false;
+}
+
+function isVizTargetActiveMobile() {
+  return !isAudioPaused() && isVizEnabledMobile();
+}
+
 function needsAnimationLoop() {
-  if (state.isBackground || document.hidden || isAudioPaused()) return false;
+  if (state.isBackground || document.hidden) return false;
+  if (vizFadeAlpha > 0.001 && isVizEnabledMobile()) return true;
+  if (isAudioPaused()) return false;
   if (state.settings.lightweightMode) {
     if (isLwSimpleVizActive() && !(state.fsLyricsOpen && state.settings.lwTextOnlyFs)) return true;
     return false;
@@ -4057,22 +4298,59 @@ function needsAnimationLoop() {
   return false;
 }
 
+let mobPerfAvgMs = 16, mobPerfSlow = 0, mobPerfThrottle = false, mobLastRafTs = 0;
+
 function startAnimationLoop() {
   if (rafId || !needsAnimationLoop()) return;
+  mobLastRafTs = 0;
+  vizFadeLastTs = 0;
   const tick = (now) => {
+    const fadeDt = vizFadeLastTs > 0 ? Math.min(80, Math.max(0, now - vizFadeLastTs)) : 16;
+    vizFadeLastTs = now;
+    if (isVizTargetActiveMobile()) {
+      vizFadeAlpha = Math.min(1, vizFadeAlpha + fadeDt / VIZ_FADE_IN_MS);
+    } else if (vizFadeAlpha > 0) {
+      vizFadeAlpha = Math.max(0, vizFadeAlpha - fadeDt / VIZ_FADE_OUT_MS);
+    }
+    setVizFadeCss(vizFadeAlpha);
     if (!needsAnimationLoop()) {
       rafId = null;
+      mobLastRafTs = 0;
       clearVisualizers();
       return;
     }
-    enforceAbLoop();
-    if (!USE_NATIVE_AUDIO && (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics"))) {
-      updateActiveLyric(true);
+    if (mobLastRafTs > 0) {
+      const dt = Math.min(200, now - mobLastRafTs);
+      const lagMode = state.settings.lwAutoOnLag || "throttle";
+      mobPerfAvgMs = mobPerfAvgMs * 0.9 + dt * 0.1;
+      if (lagMode !== "off" && mobPerfAvgMs > 46) {
+        mobPerfSlow++;
+        if (mobPerfSlow > 24) mobPerfThrottle = true;
+        if (lagMode === "auto-lw" && mobPerfSlow > 65 && !state.settings.lightweightMode) {
+          mobPerfSlow = 0;
+          state.settings.lightweightMode = true;
+          applyLightweightMode();
+          saveSettings(true);
+          showToast("Detekováno sekání — automaticky zapnut Lightweight režim");
+          rafId = null; mobLastRafTs = 0; return;
+        }
+      } else if (mobPerfAvgMs < 26 || lagMode === "off") {
+        mobPerfSlow = 0;
+        mobPerfThrottle = false;
+      }
+    }
+    mobLastRafTs = now;
+    if (!isAudioPaused()) {
+      enforceAbLoop();
+      if (!USE_NATIVE_AUDIO && (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics")) && now - lastLyricCheckTsM >= 55) {
+        lastLyricCheckTsM = now;
+        updateActiveLyric(true);
+      }
     }
     const lw = Boolean(state.settings.lightweightMode);
     const mode = state.settings.visualizerMode || "background";
-    const interval = getVisualizerFrameIntervalMs();
-    if ((lw ? isLwSimpleVizActive() : mode !== "off") && (interval === 0 || now - lastVizDrawTs >= interval)) {
+    const interval = mobPerfThrottle ? Math.max(getVisualizerFrameIntervalMs(), 55) : getVisualizerFrameIntervalMs();
+    if ((lw ? isLwSimpleVizActive() : mode !== "off") && vizFadeAlpha > 0.001 && (interval === 0 || now - lastVizDrawTs >= interval)) {
       lastVizDrawTs = now;
       if (!USE_NATIVE_AUDIO && analyserNode && freqData) analyserNode.getByteFrequencyData(freqData);
       if (lw) {
@@ -4171,7 +4449,7 @@ function setAccentColors(c1, c2) {
   const root = document.documentElement.style;
   root.setProperty("--accent", `rgb(${ar}, ${ag}, ${ab})`);
   root.setProperty("--accent-hover", `rgb(${hr}, ${hg}, ${hb})`);
-  root.setProperty("--accent-soft", `rgba(${ar}, ${ag}, ${ab}, 0.18)`);
+  root.setProperty("--accent-soft", `rgba(${ar}, ${ag}, ${ab}, 0.17)`);
   root.setProperty("--accent-glow", `rgba(${hr}, ${hg}, ${hb}, 0.85)`);
   root.setProperty("--accent-text", `rgb(${tr}, ${tg}, ${tb})`);
   root.setProperty("--accent-text-light", `rgb(${lr}, ${lg}, ${lb})`);
@@ -4180,10 +4458,11 @@ function setAccentColors(c1, c2) {
 
   root.setProperty("--accent-2", `rgb(${a2r}, ${a2g}, ${a2b})`);
   root.setProperty("--accent2", `rgb(${a2r}, ${a2g}, ${a2b})`);
-  root.setProperty("--accent2-soft", `rgba(${a2r}, ${a2g}, ${a2b}, 0.18)`);
+  root.setProperty("--accent2-soft", `rgba(${a2r}, ${a2g}, ${a2b}, 0.17)`);
   root.setProperty("--accent2-text", `rgb(${t2r}, ${t2g}, ${t2b})`);
   root.setProperty("--accent2-rgb", `${a2r}, ${a2g}, ${a2b}`);
   cachedAccentRgb2 = `${a2r}, ${a2g}, ${a2b}`;
+  vizGradCache.clear(); vizWaveGradCache.clear(); vizLayerGradCacheM.clear();
 
   const bgSat = s1 < 0.12 ? 0.06 : Math.min(0.32, Math.max(0.20, s1 * 0.42));
   const [b0r, b0g, b0b] = hslToRgb(h1, bgSat, 0.055);
@@ -4198,7 +4477,7 @@ function setAccentColors(c1, c2) {
   root.setProperty("--bg-elevated", `rgb(${b2r}, ${b2g}, ${b2b})`);
   root.setProperty("--bg-hover", `rgb(${b3r}, ${b3g}, ${b3b})`);
   root.setProperty("--bg-input", `rgb(${bir}, ${big}, ${bib})`);
-  root.setProperty("--surface-translucent", `rgba(${b1r}, ${b1g}, ${b1b}, 0.88)`);
+  root.setProperty("--surface-translucent", `rgba(${b1r}, ${b1g}, ${b1b}, 0.86)`);
   root.setProperty("--player-bg", `rgb(${pbr}, ${pbg}, ${pbb})`);
   syncSystemBarColor(b0r, b0g, b0b);
 }
@@ -4210,12 +4489,14 @@ function applyThemeVars(vars, barRgb) {
 }
 
 function resetDefaultAccent() {
+  colorApplySeq++;
   cachedAccentRgb1 = "139, 92, 246";
   cachedAccentRgb2 = "6, 182, 212";
   lastAppliedColorKey = "default";
+  vizGradCache.clear(); vizWaveGradCache.clear(); vizLayerGradCacheM.clear();
   applyThemeVars({
     "--bg-base": "#0b0d12", "--bg-surface": "#12151e", "--bg-elevated": "#181c28", "--bg-hover": "#202536",
-    "--bg-input": "#0e1118", "--surface-translucent": "rgba(18, 21, 30, 0.88)", "--player-bg": "#0e1017",
+    "--bg-input": "#0e1118", "--surface-translucent": "rgba(18, 21, 30, 0.86)", "--player-bg": "#0e1017",
     "--accent": "#8b5cf6", "--accent-hover": "#9f75ff", "--accent-soft": "rgba(139, 92, 246, 0.16)", "--accent-glow": "rgba(167, 139, 250, 0.85)",
     "--accent-text": "#c4b5fd", "--accent-text-light": "#ddd6fe", "--accent-rgb": cachedAccentRgb1,
     "--accent-2": "#06b6d4", "--accent2": "#06b6d4", "--accent2-soft": "rgba(6, 182, 212, 0.16)", "--accent2-text": "#67e8f9", "--accent2-rgb": cachedAccentRgb2,
@@ -4225,6 +4506,8 @@ function resetDefaultAccent() {
 const dynamicColorCache = new Map();
 const coverPaletteCache = new Map();
 let lastAppliedColorKey = "";
+let colorApplySeq = 0;
+let gradPickerSeq = 0;
 let gradPickerActiveSlot = 0;
 let gradPickerDraft = [[139, 92, 246], [6, 182, 212]];
 let gradPickerPalette = [];
@@ -4248,11 +4531,12 @@ function cacheDynamicColor(key, c1, c2) {
 
 function extractCoverPalette(song, onDone) {
   if (!song || !song.coverFile) { onDone([]); return; }
-  const srcKey = `${song.coverFile}?v=${encodeURIComponent(song._ts || "")}`;
+  const srcKey = `${song.coverFile}?v=${encodeURIComponent(getCoverVersion(song))}`;
   if (coverPaletteCache.has(srcKey)) { onDone(coverPaletteCache.get(srcKey)); return; }
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.onload = () => {
+    requestAnimationFrame(() => {
     try {
       const c = document.createElement("canvas");
       c.width = 40; c.height = 40;
@@ -4338,6 +4622,7 @@ function extractCoverPalette(song, onDone) {
       coverPaletteCache.set(srcKey, chosen);
       onDone(chosen);
     } catch { onDone([]); }
+    });
   };
   img.onerror = () => onDone([]);
   img.src = srcKey;
@@ -4420,16 +4705,19 @@ function renderCoverGradientPicker() {
     ? state.settings.customGradient
     : null;
 
+  const reqSeq = ++gradPickerSeq;
   extractCoverPalette(song, (palette) => {
+    if (reqSeq !== gradPickerSeq) return;
     gradPickerPalette = palette;
-    if (savedSong && savedSong.length === 2) {
-      gradPickerDraft = [savedSong[0], savedSong[1]];
-    } else if (savedGlobal && savedGlobal.length === 2) {
-      gradPickerDraft = [savedGlobal[0], savedGlobal[1]];
-    } else if (palette.length >= 2) {
-      gradPickerDraft = [palette[0], palette[1]];
-    } else if (palette.length === 1) {
-      gradPickerDraft = [palette[0], palette[0]];
+    const freshSong = state.settings.songGradients && state.settings.songGradients[song.id];
+    const freshGlobal = state.settings.customGradientMode === "global" && Array.isArray(state.settings.customGradient) ? state.settings.customGradient : null;
+    if (Array.isArray(freshSong) && freshSong.length === 2 && Array.isArray(freshSong[0]) && Array.isArray(freshSong[1])) {
+      gradPickerDraft = [[...freshSong[0]], [...freshSong[1]]];
+    } else if (Array.isArray(freshGlobal) && freshGlobal.length === 2 && Array.isArray(freshGlobal[0]) && Array.isArray(freshGlobal[1])) {
+      gradPickerDraft = [[...freshGlobal[0]], [...freshGlobal[1]]];
+    } else {
+      const autoPair = pickAccentPairFromPalette(palette);
+      if (autoPair) gradPickerDraft = [[...autoPair[0]], [...autoPair[1]]];
     }
     const swHtml = palette.map((rgb, idx) => `
       <button type="button" class="palette-swatch" data-swatch-idx="${idx}" style="background:${rgbStr(rgb)};" title="Barva ${idx + 1}">
@@ -4447,21 +4735,20 @@ function pickAccentPairFromPalette(palette) {
   const p1 = palette[0];
   if (palette.length === 1) return [p1, p1];
   const [h1] = rgbToHsl(p1[0], p1[1], p1[2]);
-  let p2 = palette[1];
-  for (const minDeg of [40, 20, 0]) {
-    let bestCand = null, bestScore = -1;
-    for (let i = 1; i < palette.length; i++) {
-      const cand = palette[i];
-      const [hc, sc] = rgbToHsl(cand[0], cand[1], cand[2]);
-      const dist = hueDistance(h1, hc);
-      if (dist >= minDeg / 360) {
-        const score = (0.4 + dist) * (0.4 + sc);
-        if (score > bestScore) { bestScore = score; bestCand = cand; }
-      }
-    }
-    if (bestCand) { p2 = bestCand; break; }
+  const topLim = Math.min(palette.length, 5);
+  for (let i = 1; i < topLim; i++) {
+    const [hc, sc, lc] = rgbToHsl(palette[i][0], palette[i][1], palette[i][2]);
+    if (hueDistance(h1, hc) >= 30 / 360 && sc >= 0.2 && lc >= 0.22 && lc <= 0.86) return [p1, palette[i]];
   }
-  return [p1, p2];
+  for (let i = 1; i < palette.length; i++) {
+    const [hc, sc, lc] = rgbToHsl(palette[i][0], palette[i][1], palette[i][2]);
+    if (hueDistance(h1, hc) >= 22 / 360 && sc >= 0.15 && lc >= 0.18 && lc <= 0.88) return [p1, palette[i]];
+  }
+  for (let i = 1; i < palette.length; i++) {
+    const [hc] = rgbToHsl(palette[i][0], palette[i][1], palette[i][2]);
+    if (hueDistance(h1, hc) >= 14 / 360) return [p1, palette[i]];
+  }
+  return [p1, palette[1]];
 }
 
 function allowCoverColors() {
@@ -4469,6 +4756,7 @@ function allowCoverColors() {
 }
 
 function applyDynamicColor(song) {
+  const reqSeq = ++colorApplySeq;
   const mode = state.settings.themeMode || (state.settings.dynamicColor === false ? "dark" : "color-dynamic-dark");
   if (!allowCoverColors() || mode !== "color-dynamic-dark") {
     if (lastAppliedColorKey !== "default") resetDefaultAccent();
@@ -4481,7 +4769,7 @@ function applyDynamicColor(song) {
     if (isGradPickerVisible()) renderCoverGradientPicker();
     return;
   }
-  if (state.settings.customGradientMode === "global" && Array.isArray(state.settings.customGradient) && state.settings.customGradient.length === 2) {
+  if (state.settings.customGradientMode === "global" && Array.isArray(state.settings.customGradient) && state.settings.customGradient.length === 2 && Array.isArray(state.settings.customGradient[0]) && Array.isArray(state.settings.customGradient[1])) {
     const cg = state.settings.customGradient;
     const key = `globalgrad:${cg[0].join(",")}|${cg[1].join(",")}`;
     if (lastAppliedColorKey !== key) { lastAppliedColorKey = key; setAccentColors(cg[0], cg[1]); }
@@ -4492,7 +4780,7 @@ function applyDynamicColor(song) {
     if (lastAppliedColorKey !== "default") resetDefaultAccent();
     return;
   }
-  const srcKey = `${song.coverFile}?v=${encodeURIComponent(song._ts || "")}`;
+  const srcKey = `${song.coverFile}?v=${encodeURIComponent(getCoverVersion(song))}`;
   if (lastAppliedColorKey === srcKey) return;
   const cached = dynamicColorCache.get(srcKey);
   if (cached) {
@@ -4502,6 +4790,7 @@ function applyDynamicColor(song) {
     return;
   }
   extractCoverPalette(song, (palette) => {
+    if (reqSeq !== colorApplySeq) return;
     const pair = pickAccentPairFromPalette(palette);
     if (!pair) { resetDefaultAccent(); return; }
     cacheDynamicColor(srcKey, pair[0], pair[1]);
@@ -4556,7 +4845,7 @@ function openSongActionSheet(songId, fromPlaylist = false) {
   $("actionSheetList").innerHTML = `
     <button type="button" class="action-item" data-act="play">${ICONS.play(17)}<span>Přehrát</span></button>
     <button type="button" class="action-item" data-act="upnext">${ICONS.next(17)}<span>Přehrát jako další</span></button>
-    ${song.audioFile ? `<button type="button" class="action-item" data-act="download">${ICONS.download(17)}<span>Stáhnout soubor (s coverem a lyrics)</span></button>` : ""}
+    ${song.audioFile ? `<button type="button" class="action-item" data-act="bpm-tester"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 15"></polyline></svg><span>BPM Tester</span></button><button type="button" class="action-item" data-act="download">${ICONS.download(17)}<span>Stáhnout soubor (s coverem a lyrics)</span></button>` : ""}
     <button type="button" class="action-item" data-act="add-to-pl">${ICONS.plus(18)}<span>Přidat do playlistu</span></button>
     ${activePl && !activePl.smart ? `<button type="button" class="action-item danger" data-act="remove-from-pl">${ICONS.close(17)}<span>Odebrat z playlistu</span></button>` : ""}
     <button type="button" class="action-item" data-act="find-lyrics">${ICONS.search(17)}<span>Najít lyrics</span></button>
@@ -4731,7 +5020,7 @@ function openEditModal(id) {
   $("audioFileLabel").textContent = song.audioFile ? "Audio nahrané (klepni pro výměnu)" : "Vybrat audio soubor";
   $("coverFileLabel").textContent = song.coverFile ? "Cover nahraný (klepni pro výměnu)" : "Vybrat cover obrázek";
   $("coverPreviewBox").innerHTML = song.coverFile
-    ? `<img src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || "")}" alt="" />`
+    ? `<img src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(getCoverVersion(song))}" alt="" />`
     : ICONS.image(20);
   $("clearCoverBtn").style.display = song.coverFile ? "inline-flex" : "none";
   $("songModal").classList.add("open");
@@ -4746,14 +5035,14 @@ async function importFromUrl(overrideUrl = null, autoSave = false) {
   if (!state.serverAvailable) { showToast("Lokální server není dostupný.", true); return; }
   const explicitUrl = typeof overrideUrl === "string" ? overrideUrl.trim() : "";
   const url = explicitUrl || $("importUrlInput").value.trim();
-  if (!/^(https?:\/\/|spotify:)/i.test(url)) { showToast("Zadej platný odkaz (YouTube nebo Spotify).", true); return; }
+  if (!/^(https?:\/\/|spotify:|(?:www\.|app\.)?suno\.(?:com|ai)\/)/i.test(url)) { showToast("Zadej platný odkaz (YouTube, Spotify nebo Suno).", true); return; }
   if (explicitUrl) $("importUrlInput").value = url;
 
   cleanupStaging();
   const btn = $("importUrlBtn"), st = $("importStatus");
   btn.disabled = true; btn.textContent = "Načítám...";
   st.style.display = "block"; st.style.color = "var(--text-secondary)";
-  st.textContent = "Stahuji MP3 audio, čtvercový cover, metadata a lyrics...";
+  st.textContent = /suno\.(?:com|ai)\//i.test(url) ? "Stahuji skladbu, cover, autora a lyrics ze Suno AI..." : "Stahuji MP3 audio, čtvercový cover, metadata a lyrics...";
   try {
     const res = await fetch("/api/import-url", {
       method: "POST",
@@ -4779,7 +5068,11 @@ async function importFromUrl(overrideUrl = null, autoSave = false) {
     }
 
     const dups = findDuplicateSongs(data.title || "", data.artist || "");
-    if (!data.hasAudio) {
+    if (data.warning) {
+      st.style.color = "#fde047";
+      st.textContent = data.warning;
+      showToast("Cover, metadata a lyrics načteny — přilož audio soubor");
+    } else if (!data.hasAudio) {
       st.style.color = "#fca5a5";
       st.textContent = "Pozor: Audio soubor se nepodařilo stáhnout. Zkus to znovu nebo vyber soubor z mobilu.";
     } else if (dups.length) {
@@ -4825,9 +5118,14 @@ async function saveSong(e) {
   const btn = $("saveSongBtn"), orig = btn.textContent;
   btn.disabled = true; btn.textContent = "Ukládám...";
   try {
+    const rawBpm = Number($("bpmInput").value || 0);
+    const bpmPayload = Number.isFinite(rawBpm) && rawBpm > 0 ? Math.max(40, Math.min(300, Math.round(rawBpm))) : null;
     const payload = {
       title, artist, album: $("albumInput").value.trim(), lyrics: $("lyricsInput").value,
-      bpm: Math.max(0, Math.min(350, Number($("bpmInput").value || 0) || 0)),
+      bpm: bpmPayload,
+      bpmVerified: bpmPayload !== null,
+      bpmSource: bpmPayload !== null ? "manual" : null,
+      bpmUpdatedAt: Date.now(),
       stagingToken: !state.editingId ? state.stagingToken : null,
       useStagedAudio: !state.pendingAudioFile,
       useStagedCover: !state.pendingCoverFile && !state.removeCoverFlag,
@@ -5079,91 +5377,178 @@ function renderAddToPlaylistChecklist() {
 }
 
 // ===================== ONLINE AUTO-BPM (SINGLE + ALL SONGS IN SETTINGS) =====================
-let autoTagPollTimer = null, autoTagLastUpdated = -1;
+let autoTagPollTimer = null, autoTagLastUpdated = -1, autoTagLastState = "idle";
 
 function updateAutoTagCoverageBadge() {
   const b = $("autoTagCoverageBadge"); if (!b) return;
   const total = state.songs.length;
-  const withBpm = state.songs.filter((s) => Number(s.bpm || 0) > 0).length;
-  b.textContent = `${withBpm} / ${total} BPM`;
+  const withBpm = state.songs.filter((s) => getValidBpm(s) !== null).length;
+  const verified = state.songs.filter((s) => getValidBpm(s) !== null && s.bpmVerified).length;
+  b.textContent = verified > 0
+    ? `Namapováno: ${withBpm} / ${total} · ✓ ${verified}`
+    : `Namapováno: ${withBpm} / ${total}`;
 }
 
 async function runSingleAutoTag(title, artist, bpmInputId, btnId, songId = "") {
-  if (!state.serverAvailable) { showToast("Vyžaduje připojení k internetu.", true); return; }
-  if (!title) { showToast("Nejprve zadej název písničky.", true); return; }
+  if (!state.serverAvailable) { showToast("Lokální server není dostupný.", true); return; }
+  const sid = songId || state.editingId || "";
+  if (!sid) { showToast("Nejprve skladbu ulož s audio souborem, pak spusť analýzu BPM.", true); return; }
   const btn = $(btnId), orig = btn ? btn.textContent : "";
-  if (btn) { btn.disabled = true; btn.textContent = "Hledám..."; }
+  if (btn) { btn.disabled = true; btn.textContent = "Analyzuji..."; }
   try {
-    const r = await fetch("/api/auto-tag", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ songId: songId || "", title, artist }) });
+    const r = await fetch("/api/bpm/detect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ songId: sid, save: false }) });
     const d = await r.json();
-    if (!r.ok) throw new Error(d.error || "Zjištění BPM selhalo");
-    const foundBpm = Number(d.bpm || 0);
-    if (foundBpm > 0 && $(bpmInputId)) $(bpmInputId).value = String(foundBpm);
-    showToast(foundBpm > 0 ? `Nalezeno tempo: ${foundBpm} BPM` : "BPM pro tuto skladbu nebylo online nalezeno", !foundBpm);
-  } catch (err) { showToast(err.message || "Zjištění BPM selhalo", true); }
+    if (!r.ok) throw new Error(d.error || "Detekce BPM selhala");
+    const foundBpm = getValidBpm(d);
+    if (foundBpm !== null && $(bpmInputId)) $(bpmInputId).value = String(foundBpm);
+    triggerHaptic("light");
+    showToast(foundBpm !== null ? `Detekováno ${foundBpm} BPM (jistota: ${Math.round((Number(d.confidence) || 0) * 100)}%)` : (d.error || "BPM nebylo z audia jednoznačně zjištěno"), foundBpm === null);
+  } catch (err) { showToast(err.message || "Detekce BPM selhala", true); }
   finally { if (btn) { btn.disabled = false; btn.textContent = orig; } }
+}
+
+function setBpmBatchButtonsState(stState) {
+  const mBtn = $("bpmDetectMissingBtn"), aBtn = $("bpmDetectAllBtn");
+  const pBtn = $("bpmBatchPauseBtn"), cBtn = $("cancelAutoTagAllBtn");
+  const rBtn = $("bpmResetAllBtn");
+  const active = stState === "running" || stState === "paused";
+  if (mBtn) mBtn.disabled = active;
+  if (aBtn) aBtn.disabled = active;
+  if (rBtn) rBtn.disabled = active;
+  if (pBtn) {
+    pBtn.style.display = active ? "inline-flex" : "none";
+    pBtn.textContent = stState === "paused" ? "Pokračovat" : "Pozastavit";
+    pBtn.dataset.batchState = stState;
+  }
+  if (cBtn) cBtn.style.display = active ? "inline-flex" : "none";
 }
 
 async function pollAutoTagStatus(onlyRunning = false) {
   try {
-    const r = await fetch("/api/auto-tag-status"); if (!r.ok) return;
+    const r = await fetch("/api/bpm/batch/status"); if (!r.ok) return;
     const st = await r.json();
-    if (onlyRunning && st.state !== "running") {
+    if (onlyRunning && st.state !== "running" && st.state !== "paused") {
       if (st.state === "done" || st.state === "error") updateBgTaskCorner("autotag", st);
       return;
     }
     if (st.state !== "idle") updateBgTaskCorner("autotag", st);
-    const box = $("autoTagStatusBox"), txt = $("autoTagStatusText"), fill = $("autoTagProgressFill"), btn = $("startAutoTagAllBtn"), cBtn = $("cancelAutoTagAllBtn");
-    if (st.state === "running") {
-      box.style.display = "flex";
-      const pct = st.total > 0 ? Math.min(99, Math.round((st.current / st.total) * 100)) : 6;
-      fill.style.width = `${pct}%`;
-      txt.textContent = `${st.current}/${st.total} (${pct}%) — ${st.currentTitle} (aktualizováno: ${st.updated})`;
-      btn.disabled = true; btn.textContent = "Zjišťuji BPM...";
-      if (cBtn) cBtn.style.display = "inline-flex";
-      if ((st.updated || 0) !== autoTagLastUpdated && (st.updated || 0) > 0) {
-        autoTagLastUpdated = st.updated;
+    const box = $("autoTagStatusBox"), txt = $("autoTagStatusText"), fill = $("autoTagProgressFill");
+    setBpmBatchButtonsState(st.state);
+
+    const prevState = autoTagLastState;
+    autoTagLastState = st.state;
+    const remaining = Math.max(0, Number(st.remaining ?? ((Number(st.total) || 0) - (Number(st.current) || 0))));
+
+    if (st.state === "running" || st.state === "paused") {
+      if (box) box.style.display = "flex";
+      const pct = st.total > 0 ? Math.min(99, Math.round((st.current / st.total) * 100)) : 5;
+      if (fill) fill.style.width = `${pct}%`;
+      const prefix = st.state === "paused" ? "Pozastaveno" : "Analyzuji";
+      if (txt) txt.textContent = `${prefix}: ${st.current}/${st.total} (${pct}%) · zbývá: ${remaining} — ${st.currentTitle || ""} (uloženo: ${st.updated})`;
+      const updatedChanged = (st.updated || 0) !== autoTagLastUpdated && (st.updated || 0) > 0;
+      const justPaused = st.state === "paused" && prevState !== "paused";
+      if (updatedChanged || justPaused) {
+        autoTagLastUpdated = st.updated || 0;
         await refreshSongsAndPlaylistsOnly();
         updateAutoTagCoverageBadge();
+        renderNowPlaying();
+        if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
       }
-      if (!autoTagPollTimer) autoTagPollTimer = setInterval(() => pollAutoTagStatus(false), 1200);
+      if (!autoTagPollTimer) autoTagPollTimer = setInterval(() => pollAutoTagStatus(false), 1000);
     } else if (st.state === "done" || st.state === "error" || st.state === "cancelled") {
-      clearInterval(autoTagPollTimer); autoTagPollTimer = null; autoTagLastUpdated = -1;
-      box.style.display = "flex";
-      if (cBtn) cBtn.style.display = "none";
-      fill.style.width = st.state === "done" ? "100%" : "0%";
-      txt.textContent = st.state === "done"
-        ? `Hotovo! Aktualizováno ${st.updated} skladeb (přeskočeno: ${st.skipped}${st.failed ? `, chyby: ${st.failed}` : ""}).`
-        : st.state === "cancelled" ? `Zrušeno: aktualizováno ${st.updated} skladeb.` : `Chyba: ${st.error}`;
-      btn.disabled = false; btn.textContent = "Zjistit BPM pro všechny písničky";
+      clearInterval(autoTagTimerFallback()); autoTagPollTimer = null; autoTagLastUpdated = -1;
+      if (box) box.style.display = "flex";
+      if (fill) fill.style.width = st.state === "done" ? "100%" : "0%";
+      if (txt) txt.textContent = st.state === "done"
+        ? `Hotovo! Naměřeno ${st.updated} skladeb (přeskočeno: ${st.skipped}${st.failed ? `, chyby: ${st.failed}` : ""}).`
+        : st.state === "cancelled" ? `Zrušeno: naměřeno ${st.updated} skladeb (zbývalo: ${remaining}).` : `Chyba: ${st.error}`;
       if (st.state === "done" || st.state === "cancelled") {
         await refreshSongsAndPlaylistsOnly();
         updateAutoTagCoverageBadge();
         renderNowPlaying();
-        if (st.state === "done") showToast(`Auto-BPM hotovo (${st.updated} skladeb)`);
+        if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
+        if (st.state === "done") { triggerHaptic("medium"); showToast(`BPM detekce hotova (${st.updated} skladeb)`); }
       }
     }
   } catch {}
 }
 
-async function startAutoTagAll() {
-  if (!state.serverAvailable) { showToast("Vyžaduje připojení k internetu.", true); return; }
-  const onlyMissing = Boolean($("autoTagOnlyMissing")?.checked);
-  const overwrite = Boolean($("autoTagOverwrite")?.checked);
-  $("startAutoTagAllBtn").disabled = true; $("startAutoTagAllBtn").textContent = "Spouštím...";
-  $("autoTagStatusBox").style.display = "flex"; $("autoTagProgressFill").style.width = "4%";
-  $("autoTagStatusText").textContent = "Spouštím zjišťování BPM pro všechny skladby...";
+function autoTagTimerFallback() {
+  return autoTagPollTimer;
+}
+
+async function startBpmBatch(mode = "missing") {
+  if (!state.serverAvailable) { showToast("Lokální server není dostupný.", true); return; }
+  if (mode === "all") {
+    triggerHaptic("medium");
+    openConfirmSheet({
+      title: "Detekovat všechna BPM znovu?",
+      descHtml: "Přepočítá tempo všech skladeb v knihovně včetně již naměřených nebo ověřených hodnot.",
+      confirmLabel: "Spustit znovu",
+      onConfirm: () => { closeConfirmSheet(); executeBpmBatchStart("all"); },
+    });
+    return;
+  }
+  executeBpmBatchStart("missing");
+}
+
+async function executeBpmBatchStart(mode) {
+  setBpmBatchButtonsState("running");
+  const box = $("autoTagStatusBox"), txt = $("autoTagStatusText"), fill = $("autoTagProgressFill");
+  if (box) box.style.display = "flex";
+  if (fill) fill.style.width = "4%";
+  if (txt) txt.textContent = mode === "missing" ? "Spouštím detekci chybějících BPM..." : "Spouštím kompletní analýzu BPM...";
   autoTagLastUpdated = 0;
   try {
-    const r = await fetch("/api/auto-tag-all", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ onlyMissing, overwrite }) });
-    const d = await r.json(); if (!r.ok) throw new Error(d.error || "Nepodařilo se spustit zjišťování BPM");
-    clearInterval(autoTagPollTimer); autoTagPollTimer = setInterval(() => pollAutoTagStatus(false), 1200);
+    const r = await fetch("/api/bpm/batch/start", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }) });
+    const d = await r.json(); if (!r.ok) throw new Error(d.error || "Nepodařilo se spustit detekci BPM");
+    clearInterval(autoTagPollTimer); autoTagPollTimer = setInterval(() => pollAutoTagStatus(false), 1000);
     pollAutoTagStatus(false);
-    showToast("Zjišťování BPM běží na pozadí i při zamčeném mobilu");
+    triggerHaptic("light");
+    showToast("Detekce BPM běží na pozadí i při zamčeném mobilu");
   } catch (err) {
-    $("autoTagStatusText").textContent = `Chyba: ${err.message}`;
-    $("startAutoTagAllBtn").disabled = false; $("startAutoTagAllBtn").textContent = "Zjistit BPM pro všechny písničky";
+    if (txt) txt.textContent = `Chyba: ${err.message}`;
+    setBpmBatchButtonsState("idle");
   }
+}
+
+async function togglePauseBpmBatch() {
+  const pBtn = $("bpmBatchPauseBtn");
+  const isPaused = pBtn?.dataset.batchState === "paused";
+  const url = isPaused ? "/api/bpm/batch/resume" : "/api/bpm/batch/pause";
+  try {
+    triggerHaptic("light");
+    await fetch(url, { method: "POST" });
+    showToast(isPaused ? "Detekce BPM pokračuje" : "Detekce BPM pozastavena");
+    pollAutoTagStatus(false);
+  } catch {}
+}
+
+async function cancelBpmBatch() {
+  try { triggerHaptic("light"); await fetch("/api/bpm/batch/cancel", { method: "POST" }); showToast("Ruším detekci BPM..."); pollAutoTagStatus(false); } catch {}
+}
+
+function resetAllBpmWithConfirm() {
+  if (!state.serverAvailable) { showToast("Lokální server není dostupný.", true); return; }
+  triggerHaptic("medium");
+  openConfirmSheet({
+    title: "Vynulovat všechna BPM?",
+    descHtml: "Vymaže všechny uložené hodnoty BPM, fáze i značky ověření u celé knihovny.",
+    confirmLabel: "Vynulovat",
+    onConfirm: async () => {
+      closeConfirmSheet();
+      try {
+        const r = await fetch("/api/bpm/reset-all", { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "Reset BPM selhal");
+        await refreshSongsAndPlaylistsOnly();
+        updateAutoTagCoverageBadge();
+        renderNowPlaying();
+        if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeReloadLibrary(); } catch {} }
+        showToast(`BPM vynulováno u ${d.count || state.songs.length} skladeb`);
+      } catch (err) { showToast(err.message || "Chyba resetu BPM", true); }
+    },
+  });
 }
 
 function readSmartRulesFromForm() {
@@ -5365,6 +5750,232 @@ async function runStorageCleanup() {
   }
 }
 
+const LW_PRESETS = {
+  ultra: { lwKeepCovers: false, lwStaticColors: false, lwVisualizer: "off", lwTextOnlyFs: true, lwKeepAnimations: false, lwKeepFsBlur: false, lwCompactList: true, lwLyricInterval: 450 },
+  balanced: { lwKeepCovers: true, lwStaticColors: true, lwVisualizer: "off", lwTextOnlyFs: false, lwKeepAnimations: false, lwKeepFsBlur: false, lwCompactList: false, lwLyricInterval: 250 },
+  visual: { lwKeepCovers: true, lwStaticColors: true, lwVisualizer: "simple15", lwTextOnlyFs: false, lwKeepAnimations: true, lwKeepFsBlur: true, lwCompactList: false, lwLyricInterval: 100 },
+};
+
+function detectActiveLwPreset() {
+  const s = state.settings;
+  if (!s.lightweightMode) return "";
+  for (const [k, p] of Object.entries(LW_PRESETS)) {
+    const match = Boolean(s.lwKeepCovers) === p.lwKeepCovers
+      && Boolean(s.lwStaticColors) === p.lwStaticColors
+      && (s.lwVisualizer || "off") === p.lwVisualizer
+      && Boolean(s.lwTextOnlyFs) === p.lwTextOnlyFs
+      && Boolean(s.lwKeepAnimations) === p.lwKeepAnimations
+      && Boolean(s.lwKeepFsBlur) === p.lwKeepFsBlur
+      && Boolean(s.lwCompactList) === p.lwCompactList
+      && Number(s.lwLyricInterval || 250) === p.lwLyricInterval;
+    if (match) return k;
+  }
+  return "custom";
+}
+
+function renderLwStatusStrip() {
+  const s = state.settings;
+  const lw = Boolean(s.lightweightMode);
+  if ($("navBadgeLw")) $("navBadgeLw").style.display = lw ? "inline-flex" : "none";
+  const activePreset = detectActiveLwPreset();
+  $("lwPresetChips")?.querySelectorAll("[data-lw-preset]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.lwPreset === activePreset);
+  });
+  const strip = $("lwStatusStrip");
+  if (!strip) return;
+  if (!lw) {
+    strip.innerHTML = `<span class="lw-status-pill">Stav: Plný vizuál (${Number(s.visualizerFps || 30)} FPS)</span><span class="lw-status-pill">Klepnutím na profil zapneš LW</span>`;
+    return;
+  }
+  const pills = [
+    [s.lwVisualizer === "simple15" ? "Canvas: 15 FPS" : "Canvas: Vypnut", s.lwVisualizer !== "simple15"],
+    [s.lwKeepCovers ? "Covery: Statické" : "Covery: Skryté", !s.lwKeepCovers],
+    [s.lwStaticColors ? "Barvy: 1× statické" : "Barvy: Výchozí", !s.lwStaticColors],
+    [s.lwKeepAnimations ? "Přechody: Lehké" : "Animace: 0 %", !s.lwKeepAnimations],
+    [s.lwTextOnlyFs ? "FS: AMOLED Text-only" : (s.lwKeepFsBlur ? "FS: Statický blur" : "FS: Čistý"), !s.lwKeepFsBlur],
+    [`Lyrics: ${Number(s.lwLyricInterval || 250)} ms`, Number(s.lwLyricInterval || 250) >= 250],
+  ];
+  strip.innerHTML = pills.map(([txt, eco]) => `<span class="lw-status-pill ${eco ? "eco" : ""}">${txt}</span>`).join("");
+}
+
+function applyLwPreset(name) {
+  const p = LW_PRESETS[name];
+  if (!p) return;
+  Object.assign(state.settings, p, { lightweightMode: true });
+  applyLightweightMode();
+  saveSettings(true);
+  triggerHaptic("medium");
+  const labels = { ultra: "Ultra úspora", balanced: "Vyvážený LW", visual: "Lehký vizuál" };
+  showToast(`Lightweight profil: ${labels[name] || name}`);
+}
+
+function applyAppearanceSettings() {
+  const s = state.settings;
+  document.body.classList.toggle("amoled-black", Boolean(s.amoledBlack));
+  document.body.classList.toggle("ui-compact", s.uiDensity === "compact");
+  document.body.classList.toggle("hide-time-badges", s.showPlayTimeBadges === false);
+  document.body.classList.toggle("hide-lyric-times", s.showLyricTimestamps === false);
+  if (state.fsLyricsOpen) setAndroidKeepScreenOn(s.keepScreenAwake !== false);
+}
+
+// Sleep Timer (Mobile: supports both Native ExoPlayer & HTML Audio)
+let sleepTimerEndTs = 0, sleepTimerTrackOnly = false, sleepTimerTickId = null;
+function pausePlaybackForTimer() {
+  if (USE_NATIVE_AUDIO) {
+    try { window.AndroidApp.nativePause(); } catch {}
+  } else if (!audioEl.paused) {
+    markIntentionalPause();
+    audioEl.pause();
+  }
+}
+
+function renderSleepTimerUI() {
+  const badge = $("sleepTimerBadge"), desc = $("sleepTimerStatusDesc"), navB = $("navBadgeSleep");
+  const chips = $("sleepTimerChips");
+  if (sleepTimerTrackOnly) {
+    if (badge) badge.textContent = "Po skladbě";
+    if (desc) desc.textContent = "Přehrávání se zastaví po dohrání aktuální písničky.";
+    if (navB) { navB.textContent = "1×"; navB.style.display = "inline-flex"; }
+    chips?.querySelectorAll("[data-sleep-min]").forEach((b) => b.classList.toggle("active", b.dataset.sleepMin === "track"));
+    return;
+  }
+  if (sleepTimerEndTs > Date.now()) {
+    const remSec = Math.max(1, Math.ceil((sleepTimerEndTs - Date.now()) / 1000));
+    const m = Math.floor(remSec / 60), sc = remSec % 60;
+    const fmt = `${m}:${String(sc).padStart(2, "0")}`;
+    if (badge) badge.textContent = fmt;
+    if (desc) desc.textContent = `Hudba se automaticky zastaví za ${fmt}.`;
+    if (navB) { navB.textContent = `${Math.max(1, Math.ceil(remSec / 60))}m`; navB.style.display = "inline-flex"; }
+    return;
+  }
+  if (badge) badge.textContent = "Vypnuto";
+  if (desc) desc.textContent = "Časovač není aktivní.";
+  if (navB) navB.style.display = "none";
+  chips?.querySelectorAll("[data-sleep-min]").forEach((b) => b.classList.toggle("active", b.dataset.sleepMin === "0"));
+}
+
+function setSleepTimer(mode) {
+  clearInterval(sleepTimerTickId); sleepTimerTickId = null;
+  sleepTimerEndTs = 0; sleepTimerTrackOnly = false;
+  triggerHaptic("light");
+  if (mode === "track") {
+    sleepTimerTrackOnly = true;
+    renderSleepTimerUI();
+    showToast("Časovač: hudba se zastaví po této skladbě");
+    return;
+  }
+  const mins = Number(mode) || 0;
+  if (mins <= 0) {
+    renderSleepTimerUI();
+    showToast("Časovač vypnutí zrušen");
+    return;
+  }
+  sleepTimerEndTs = Date.now() + mins * 60000;
+  $("sleepTimerChips")?.querySelectorAll("[data-sleep-min]").forEach((b) => b.classList.toggle("active", b.dataset.sleepMin === String(mins)));
+  renderSleepTimerUI();
+  showToast(`Časovač nastaven na ${mins} min`);
+  sleepTimerTickId = setInterval(() => {
+    if (Date.now() >= sleepTimerEndTs) {
+      clearInterval(sleepTimerTickId); sleepTimerTickId = null; sleepTimerEndTs = 0;
+      renderSleepTimerUI();
+      pausePlaybackForTimer();
+      showToast("Časovač vypnutí: přehrávání zastaveno");
+    } else {
+      renderSleepTimerUI();
+    }
+  }, 1000);
+}
+
+// Settings Category Tabs, Search & JSON Backup
+let activeSettingsTab = "lightweight";
+function setSettingsTab(tab) {
+  activeSettingsTab = tab || "lightweight";
+  const main = $("settingsMain");
+  $("settingsCatTabs")?.querySelectorAll("[data-settings-tab]").forEach((b) => b.classList.toggle("active", b.dataset.settingsTab === activeSettingsTab));
+  if (main) {
+    main.classList.toggle("show-all", activeSettingsTab === "all");
+    main.querySelectorAll("[data-settings-pane]").forEach((p) => p.classList.toggle("active", p.dataset.settingsPane === activeSettingsTab));
+    main.scrollTop = 0;
+  }
+}
+
+function filterSettingsSearch(rawQ) {
+  const q = String(rawQ || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const main = $("settingsMain"), empty = $("settingsSearchEmpty"), clr = $("settingsSearchClearBtn");
+  if (!main) return;
+  if (clr) clr.style.display = q ? "inline-flex" : "none";
+  if (!q) {
+    main.classList.remove("searching");
+    main.querySelectorAll(".search-hidden").forEach((el) => el.classList.remove("search-hidden"));
+    if (empty) empty.style.display = "none";
+    setSettingsTab(activeSettingsTab);
+    return;
+  }
+  main.classList.add("searching");
+  let totalVisible = 0;
+  main.querySelectorAll("[data-settings-pane]").forEach((pane) => {
+    let paneHits = 0;
+    pane.querySelectorAll(".settings-card, .lw-hero-card").forEach((box) => {
+      const rows = box.querySelectorAll(".setting-row, .sleep-timer-card, .cover-grad-box");
+      if (rows.length) {
+        let boxHits = 0;
+        rows.forEach((row) => {
+          const hay = (row.textContent || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+          const ok = hay.includes(q);
+          row.classList.toggle("search-hidden", !ok);
+          if (ok) boxHits++;
+        });
+        box.classList.toggle("search-hidden", boxHits === 0);
+        paneHits += boxHits;
+      } else {
+        const hay = (box.textContent || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        const ok = hay.includes(q);
+        box.classList.toggle("search-hidden", !ok);
+        if (ok) paneHits++;
+      }
+    });
+    pane.classList.toggle("search-hidden", paneHits === 0);
+    totalVisible += paneHits;
+  });
+  if (empty) empty.style.display = totalVisible === 0 ? "block" : "none";
+}
+
+function exportSettingsJson() {
+  try {
+    const blob = new Blob([JSON.stringify(state.settings, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `pulse-mobile-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    triggerHaptic("medium");
+    showToast("Nastavení exportováno do JSON");
+  } catch { showToast("Export nastavení selhal", true); }
+}
+
+function importSettingsJson(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const parsed = JSON.parse(String(reader.result || "{}"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Neplatný JSON");
+      state.settings = {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        songGradients: parsed.songGradients && typeof parsed.songGradients === "object" ? parsed.songGradients : {},
+        lyricCardPrefs: { ...DEFAULT_SETTINGS.lyricCardPrefs, ...(parsed.lyricCardPrefs && typeof parsed.lyricCardPrefs === "object" ? parsed.lyricCardPrefs : {}) },
+      };
+      applyInitialSettings();
+      saveSettings(true);
+      renderCoverGradientPicker();
+      triggerHaptic("medium");
+      showToast("Nastavení úspěšně importováno");
+    } catch { showToast("Neplatný soubor s nastavením", true); }
+  };
+  reader.readAsText(file);
+}
+
 function applyLightweightMode() {
   const lw = Boolean(state.settings.lightweightMode);
   const staticColors = Boolean(state.settings.lwStaticColors);
@@ -5375,8 +5986,11 @@ function applyLightweightMode() {
   document.body.classList.toggle("lw-static-colors", staticColors);
   document.body.classList.toggle("lw-viz-15", viz15);
   document.body.classList.toggle("lw-text-only-fs", textOnlyFs);
+  document.body.classList.toggle("lw-keep-anim", Boolean(state.settings.lwKeepAnimations));
+  document.body.classList.toggle("lw-keep-fs-blur", Boolean(state.settings.lwKeepFsBlur));
+  document.body.classList.toggle("lw-compact-list", Boolean(state.settings.lwCompactList));
   if (USE_NATIVE_AUDIO) { try { window.AndroidApp.nativeSetLightweight(lw); } catch {} }
-  // IMPORTANT: Reverb & Loudness Normalization stay 100% enabled and active in Lightweight mode!
+  // IMPORTANT: Reverb, EQ & Loudness Normalization stay 100% enabled and active in Lightweight mode!
 
   if (lw) {
     if (!staticColors) closeFsGradPopover();
@@ -5405,7 +6019,10 @@ function applyLightweightMode() {
   }
   if (USE_NATIVE_AUDIO && nativeAudio.playing) { stopNativePoll(); startNativePoll(); }
   applyReverb();
+  applyEqPreset();
   applyLoudnessNormalization();
+  syncSettingsControls();
+  renderLwStatusStrip();
   syncFsVizLabel();
   renderAllSongLists();
   renderPlayer();
@@ -5425,17 +6042,30 @@ function syncSettingsControls() {
   $("setLwStaticColors").checked = Boolean(s.lwStaticColors);
   $("setLwVisualizerLabel").textContent = optionLabel("lwVisualizer", s.lwVisualizer || "off");
   $("setLwTextOnlyFs").checked = Boolean(s.lwTextOnlyFs);
+  $("setLwKeepAnimations").checked = Boolean(s.lwKeepAnimations);
+  $("setLwKeepFsBlur").checked = Boolean(s.lwKeepFsBlur);
+  $("setLwCompactList").checked = Boolean(s.lwCompactList);
+  $("setLwLyricIntervalLabel").textContent = optionLabel("lwLyricInterval", String(Number(s.lwLyricInterval || 250)));
+  $("setLwAutoOnLagLabel").textContent = optionLabel("lwAutoOnLag", s.lwAutoOnLag || "throttle");
   $("setAmoledBlack").checked = Boolean(s.amoledBlack);
+  $("setUiDensityLabel").textContent = optionLabel("uiDensity", s.uiDensity || "comfortable");
+  $("setShowPlayTimeBadges").checked = s.showPlayTimeBadges !== false;
+  $("setShowBpmBadges").checked = Boolean(s.showBpmBadges);
   $("setThemeModeLabel").textContent = optionLabel("themeMode", s.themeMode || "color-dynamic-dark");
   $("setVisualizerModeLabel").textContent = optionLabel("visualizerMode", s.visualizerMode || "background");
   $("setVisualizerStyleLabel").textContent = optionLabel("visualizerStyle", s.visualizerStyle || "waves");
   $("setVisualizerFpsLabel").textContent = optionLabel("visualizerFps", String(Number(s.visualizerFps || 30)));
   $("setLyricsFontSizeLabel").textContent = optionLabel("lyricsFontSize", s.lyricsFontSize || "md");
+  $("setEqPresetLabel").textContent = optionLabel("eqPreset", s.eqPreset || "flat");
   $("setLoudnessNormalize").checked = Boolean(s.loudnessNormalize);
+  $("setSmoothFadePause").checked = Boolean(s.smoothFadePause);
+  $("setAutoPlayNext").checked = s.autoPlayNext !== false;
   $("setFsDefaultStyleLabel").textContent = optionLabel("fsDefaultStyle", s.fsDefaultStyle || "lyrics");
   $("setFsUpNextEnabled").checked = s.fsUpNextEnabled !== false;
   $("setFsUpNextLeadLabel").textContent = optionLabel("fsUpNextLeadSec", String(Number(s.fsUpNextLeadSec || 18)));
   if ($("rowFsUpNextLead")) $("rowFsUpNextLead").style.opacity = s.fsUpNextEnabled === false ? "0.48" : "";
+  $("setKeepScreenAwake").checked = s.keepScreenAwake !== false;
+  $("setShowLyricTimestamps").checked = s.showLyricTimestamps !== false;
   $("setDefaultVolume").value = Number(s.defaultVolume ?? 40);
   $("setDefaultVolLabel").textContent = `${Number(s.defaultVolume ?? 40)}%`;
   $("setSkipSecondsLabel").textContent = optionLabel("skipSeconds", String(Number(s.skipSeconds || 5)));
@@ -5455,6 +6085,8 @@ function syncSettingsControls() {
   $("setGithubToken").value = s.githubToken || "";
   $("sortTriggerLabel").textContent = optionLabel("sortBy", s.sortBy || "newest");
   $("translateLangLabel").textContent = optionLabel("translateLang", state.selectedTranslateLang || "cs");
+  renderLwStatusStrip();
+  renderSleepTimerUI();
 }
 
 function applyInitialSettings() {
@@ -5491,7 +6123,7 @@ function applyInitialSettings() {
       window.AndroidApp.nativeSetRepeat(state.repeatMode);
     } catch {}
   }
-  applyAmoledBlack();
+  applyAppearanceSettings();
   applyLyricsFontSize();
   syncSettingsControls();
   applyLightweightMode();
@@ -5604,10 +6236,17 @@ async function loadAppData() {
       const serverSet = await setRes.json();
       if (serverSet && typeof serverSet === "object" && Object.keys(serverSet).length > 0) {
         // Server (settings.json + SharedPreferences) is authoritative so settings persist across restarts & APK updates!
-        state.settings = { ...DEFAULT_SETTINGS, ...localRaw, ...serverSet };
+        const mergedSongGrads = { ...(localRaw.songGradients && typeof localRaw.songGradients === "object" ? localRaw.songGradients : {}), ...(serverSet.songGradients && typeof serverSet.songGradients === "object" ? serverSet.songGradients : {}) };
+        const mergedLcPrefs = {
+          ...DEFAULT_SETTINGS.lyricCardPrefs,
+          ...(localRaw.lyricCardPrefs && typeof localRaw.lyricCardPrefs === "object" ? localRaw.lyricCardPrefs : {}),
+          ...(serverSet.lyricCardPrefs && typeof serverSet.lyricCardPrefs === "object" ? serverSet.lyricCardPrefs : {}),
+        };
+        state.settings = { ...DEFAULT_SETTINGS, ...localRaw, ...serverSet, songGradients: mergedSongGrads, lyricCardPrefs: mergedLcPrefs };
         try { localStorage.setItem("songapp_mobile_settings", JSON.stringify(state.settings)); } catch {}
       } else {
-        state.settings = { ...DEFAULT_SETTINGS, ...localRaw };
+        const lc = localRaw.lyricCardPrefs && typeof localRaw.lyricCardPrefs === "object" ? localRaw.lyricCardPrefs : {};
+        state.settings = { ...DEFAULT_SETTINGS, ...localRaw, lyricCardPrefs: { ...DEFAULT_SETTINGS.lyricCardPrefs, ...lc } };
         if (Object.keys(localRaw).length > 0) saveSettings(true);
       }
     }
@@ -5930,6 +6569,7 @@ async function loadAppData() {
       else if (id === "tournamentSheet" && window.pulseFun) window.pulseFun.closeTournament();
       else if (id === "quizSheet" && window.pulseFun) window.pulseFun.closeQuiz();
       else if (id === "lyricCardSheet" && window.pulseFun) window.pulseFun.closeLyricCard();
+      else if (id === "bpmTesterSheet" && window.pulseFun) window.pulseFun.closeBpmTester();
       else activeOverlay.classList.remove("open");
     }
     activeOverlay = null; activeSheet = null; curDy = 0;
@@ -6097,8 +6737,17 @@ on("syncModeTrigger", "click", () => {
   });
 });
 
-on("startAutoTagAllBtn", "click", startAutoTagAll);
-on("cancelAutoTagAllBtn", "click", async () => { try { await fetch("/api/auto-tag-cancel", { method: "POST" }); showToast("Ruším zjišťování BPM..."); pollAutoTagStatus(false); } catch {} });
+on("bpmDetectMissingBtn", "click", () => startBpmBatch("missing"));
+on("bpmDetectAllBtn", "click", () => startBpmBatch("all"));
+on("bpmBatchPauseBtn", "click", togglePauseBpmBatch);
+on("cancelAutoTagAllBtn", "click", cancelBpmBatch);
+on("bpmResetAllBtn", "click", resetAllBpmWithConfirm);
+on("openBpmTesterSettingsBtn", "click", () => window.pulseFun?.openBpmTester());
+on("modalBpmTesterBtn", "click", () => {
+  const sid = state.editingId;
+  if (!sid) { showToast("Nejprve skladbu ulož s audio souborem.", true); return; }
+  window.pulseFun?.openBpmTester(sid);
+});
 on("modalAutoTagBtn", "click", () => runSingleAutoTag($("titleInput").value.trim(), $("artistInput").value.trim(), "bpmInput", "modalAutoTagBtn", state.editingId || ""));
 
 on("importModeTabs", "click", (e) => { const b = e.target.closest("[data-import-tab]"); if (b) setImportTab(b.dataset.importTab); });
@@ -6131,7 +6780,7 @@ on("bgTaskCorner", "click", () => {
     switchTab("Settings");
     updateAutoTagCoverageBadge();
     pollAutoTagStatus(false);
-    if (isFinished) { fetch("/api/auto-tag-dismiss", { method: "POST" }).catch(() => {}); fab.style.display = "none"; }
+    if (isFinished) { fetch("/api/bpm/batch/dismiss", { method: "POST" }).catch(() => {}); fab.style.display = "none"; }
   } else {
     openPlaylistImportSheet();
     pollPlaylistImportStatus(false);
@@ -6231,16 +6880,23 @@ function handleCoverPaletteClick(e) {
   gradPickerDraft[gradPickerActiveSlot] = [...rgb];
   gradPickerActiveSlot = gradPickerActiveSlot === 0 ? 1 : 0;
   triggerHaptic("light");
-  lastAppliedColorKey = `preview:${gradPickerDraft[0].join(",")}|${gradPickerDraft[1].join(",")}`;
-  setAccentColors(gradPickerDraft[0], gradPickerDraft[1]);
+  const pairCopy = [[...gradPickerDraft[0]], [...gradPickerDraft[1]]];
+  colorApplySeq++;
   const song = getGradientPickerSong();
-  if (song && state.settings.songGradients && state.settings.songGradients[song.id]) {
-    state.settings.songGradients[song.id] = [gradPickerDraft[0], gradPickerDraft[1]];
-    saveSettings(true);
-  } else if (state.settings.customGradientMode === "global") {
-    state.settings.customGradient = [gradPickerDraft[0], gradPickerDraft[1]];
-    saveSettings(true);
+  state.settings.themeMode = "color-dynamic-dark";
+  state.settings.dynamicColor = true;
+  if (state.settings.customGradientMode === "global") {
+    state.settings.customGradient = pairCopy;
+    lastAppliedColorKey = `globalgrad:${pairCopy[0].join(",")}|${pairCopy[1].join(",")}`;
+  } else if (song) {
+    if (!state.settings.songGradients || typeof state.settings.songGradients !== "object") state.settings.songGradients = {};
+    state.settings.songGradients[song.id] = pairCopy;
+    lastAppliedColorKey = `songgrad:${song.id}:${pairCopy[0].join(",")}|${pairCopy[1].join(",")}`;
+  } else {
+    lastAppliedColorKey = `preview:${pairCopy[0].join(",")}|${pairCopy[1].join(",")}`;
   }
+  setAccentColors(pairCopy[0], pairCopy[1]);
+  saveSettings(true);
   updateGradientPickerSlotsUI();
 }
 ["coverPaletteSwatches", "fsCoverPaletteSwatches"].forEach((id) => on(id, "click", handleCoverPaletteClick));
@@ -6939,6 +7595,7 @@ on("actionSheet", "click", (e) => {
   closeActionSheet();
   if (act === "play") { togglePlaySong(id); openNowPlaying("player"); }
   if (act === "upnext") enqueueUpNext(id);
+  if (act === "bpm-tester") window.pulseFun?.openBpmTester(id);
   if (act === "download") downloadSongToDevice(id);
   if (act === "add-to-pl") openAddToPlaylistModal(id);
   if (act === "remove-from-pl" && state.activePlaylistId) { toggleSongInPlaylist(state.activePlaylistId, id, false); showToast("Odebráno z playlistu"); }
@@ -7035,6 +7692,37 @@ function bindSetting(id, key, { event = "change", parse = (el) => (el.type === "
   });
 }
 
+on("settingsCatTabs", "click", (e) => {
+  const b = e.target.closest("[data-settings-tab]");
+  if (!b) return;
+  triggerHaptic("light");
+  if ($("settingsSearchInput")?.value) { $("settingsSearchInput").value = ""; filterSettingsSearch(""); }
+  setSettingsTab(b.dataset.settingsTab);
+});
+on("settingsSearchInput", "input", (e) => filterSettingsSearch(e.target.value));
+on("settingsSearchClearBtn", "click", () => { $("settingsSearchInput").value = ""; filterSettingsSearch(""); $("settingsSearchInput").focus(); });
+on("lwPresetChips", "click", (e) => { const b = e.target.closest("[data-lw-preset]"); if (b) applyLwPreset(b.dataset.lwPreset); });
+on("sleepTimerChips", "click", (e) => { const b = e.target.closest("[data-sleep-min]"); if (b) setSleepTimer(b.dataset.sleepMin); });
+on("exportSettingsBtn", "click", exportSettingsJson);
+on("importSettingsBtn", "click", () => $("importSettingsInput")?.click());
+on("importSettingsInput", "change", (e) => { const f = e.target.files?.[0]; if (f) importSettingsJson(f); e.target.value = ""; });
+on("resetSettingsBtn", "click", () => {
+  triggerHaptic("medium");
+  openConfirmSheet({
+    title: "Obnovit výchozí nastavení?",
+    descHtml: "Všechna nastavení vzhledu, výkonu a přehrávání se vrátí na výchozí hodnoty. Skladby a playlisty zůstanou nedotčené.",
+    confirmLabel: "Obnovit",
+    onConfirm: () => {
+      const keepRepo = state.settings.githubRepo || "", keepTok = state.settings.githubToken || "";
+      state.settings = { ...DEFAULT_SETTINGS, songGradients: {}, lyricCardPrefs: { ...DEFAULT_SETTINGS.lyricCardPrefs }, githubRepo: keepRepo, githubToken: keepTok };
+      applyInitialSettings();
+      saveSettings(true);
+      closeConfirmSheet();
+      showToast("Nastavení obnoveno na výchozí");
+    },
+  });
+});
+
 bindSetting("setLightweightMode", "lightweightMode", {
   onUpdate: (v) => {
     applyLightweightMode();
@@ -7046,6 +7734,15 @@ bindSetting("setAutoBackgroundLw", "autoBackgroundLw");
 bindSetting("setLwKeepCovers", "lwKeepCovers", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
 bindSetting("setLwStaticColors", "lwStaticColors", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
 bindSetting("setLwTextOnlyFs", "lwTextOnlyFs", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
+bindSetting("setLwKeepAnimations", "lwKeepAnimations", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
+bindSetting("setLwKeepFsBlur", "lwKeepFsBlur", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
+bindSetting("setLwCompactList", "lwCompactList", { onUpdate: () => { applyLightweightMode(); triggerHaptic("light"); } });
+bindSetting("setSmoothFadePause", "smoothFadePause", { onUpdate: () => triggerHaptic("light") });
+bindSetting("setAutoPlayNext", "autoPlayNext", { onUpdate: () => triggerHaptic("light") });
+bindSetting("setKeepScreenAwake", "keepScreenAwake", { onUpdate: () => { applyAppearanceSettings(); triggerHaptic("light"); } });
+bindSetting("setShowLyricTimestamps", "showLyricTimestamps", { onUpdate: () => { applyAppearanceSettings(); triggerHaptic("light"); } });
+bindSetting("setShowPlayTimeBadges", "showPlayTimeBadges", { onUpdate: () => { applyAppearanceSettings(); triggerHaptic("light"); } });
+bindSetting("setShowBpmBadges", "showBpmBadges", { onUpdate: () => { renderAllSongLists(); triggerHaptic("light"); } });
 bindSetting("setLoudnessNormalize", "loudnessNormalize", {
   onUpdate: (v) => {
     triggerHaptic("light");
@@ -7070,6 +7767,45 @@ on("setLwVisualizerTrigger", "click", () => {
     $("setLwVisualizerLabel").textContent = optionLabel("lwVisualizer", val);
     applyLightweightMode();
     saveSettings(true);
+  });
+});
+on("setLwLyricIntervalTrigger", "click", () => {
+  openCustomSelect("Frekvence kontroly lyrics v LW", SELECT_OPTIONS.lwLyricInterval, String(Number(state.settings.lwLyricInterval || 250)), (val) => {
+    state.settings.lwLyricInterval = Number(val) || 250;
+    $("setLwLyricIntervalLabel").textContent = optionLabel("lwLyricInterval", String(state.settings.lwLyricInterval));
+    renderLwStatusStrip();
+    if (USE_NATIVE_AUDIO && state.settings.lightweightMode && nativeAudio.playing) { stopNativePoll(); startNativePoll(); }
+    saveSettings(true);
+  });
+});
+on("setLwAutoOnLagTrigger", "click", () => {
+  openCustomSelect("Ochrana při sekání / poklesu FPS", SELECT_OPTIONS.lwAutoOnLag, state.settings.lwAutoOnLag || "throttle", (val) => {
+    state.settings.lwAutoOnLag = val;
+    $("setLwAutoOnLagLabel").textContent = optionLabel("lwAutoOnLag", val);
+    if (val === "off") mobPerfThrottle = false;
+    saveSettings(true);
+  });
+});
+on("setUiDensityTrigger", "click", () => {
+  openCustomSelect("Hustota rozhraní", SELECT_OPTIONS.uiDensity, state.settings.uiDensity || "comfortable", (val) => {
+    state.settings.uiDensity = val;
+    $("setUiDensityLabel").textContent = optionLabel("uiDensity", val);
+    applyAppearanceSettings();
+    saveSettings(true);
+  });
+});
+on("setEqPresetTrigger", "click", () => {
+  openCustomSelect("Zvukový profil (Ekvalizér)", SELECT_OPTIONS.eqPreset, state.settings.eqPreset || "flat", (val) => {
+    state.settings.eqPreset = val;
+    $("setEqPresetLabel").textContent = optionLabel("eqPreset", val);
+    if (!USE_NATIVE_AUDIO) {
+      if (val !== "flat") ensureAudioGraph(true);
+      else updateAudioGraphRouting();
+      applyEqPreset();
+    }
+    triggerHaptic("light");
+    saveSettings(true);
+    showToast(`Ekvalizér: ${optionLabel("eqPreset", val)}`);
   });
 });
 on("setFsDefaultStyleTrigger", "click", () => {
@@ -7188,6 +7924,8 @@ audioEl.addEventListener("pause", () => {
 audioEl.addEventListener("ended", () => {
   flushJsListeningTime(true);
   jsPlayCountedId = null;
+  if (sleepTimerTrackOnly) { sleepTimerTrackOnly = false; renderSleepTimerUI(); showToast("Časovač vypnutí: přehrávání zastaveno"); return; }
+  if (state.settings.autoPlayNext === false && state.repeatMode !== "one") return;
   if (!state.syncMode) playAdjacent(1, true);
 });
 audioEl.addEventListener("loadedmetadata", () => {
@@ -7212,7 +7950,8 @@ audioEl.addEventListener("timeupdate", () => {
   persistPlaybackPosition(false);
   if (state.settings.lightweightMode) {
     const now = performance.now();
-    const minStep = (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics")) ? 280 : 650;
+    const lwStep = Number(state.settings.lwLyricInterval || 250);
+    const minStep = (state.fsLyricsOpen || (state.npOpen && state.npTab === "lyrics")) ? lwStep : Math.max(lwStep, 550);
     if (now - lastLwTick < minStep) return;
     lastLwTick = now;
   }
@@ -7248,5 +7987,26 @@ function observeUiSessionTargets() {
     if (el) obs.observe(el, { attributes: true, attributeFilter: ["class", "data-fs-style"] });
   });
 }
+
+(function initMobileQol() {
+  const libView = $("viewLibrary");
+  const topBtn = $("scrollTopBtn");
+  if (libView && topBtn) {
+    let ticking = false;
+    libView.addEventListener("scroll", () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(() => {
+        ticking = false;
+        const visible = libView.classList.contains("active") && libView.scrollTop > 420;
+        topBtn.classList.toggle("visible", visible);
+      });
+    }, { passive: true });
+    topBtn.addEventListener("click", () => {
+      triggerHaptic("light");
+      libView.scrollTo({ top: 0, behavior: state.settings.lightweightMode ? "auto" : "smooth" });
+    });
+  }
+})();
 
 loadAppData();

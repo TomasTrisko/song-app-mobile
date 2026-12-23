@@ -505,6 +505,42 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun shareImage(dataUrl: String, fileName: String): Boolean {
+            return try {
+                val b64 = dataUrl.substringAfter("base64,", "")
+                if (b64.isBlank()) return false
+                val imgBytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                if (imgBytes.isEmpty()) return false
+                val safeRaw = fileName.replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().ifBlank { "pulse-card.png" }
+                val safeName = if (safeRaw.lowercase().endsWith(".png")) safeRaw else "$safeRaw.png"
+                val dir = File(cacheDir, "shared_cards").apply { mkdirs() }
+                val existing = dir.listFiles()?.sortedBy { it.lastModified() } ?: emptyList()
+                if (existing.size >= 5) {
+                    existing.take(existing.size - 4).forEach { runCatching { it.delete() } }
+                }
+                val outFile = File(dir, safeName)
+                outFile.writeBytes(imgBytes)
+                val uri = FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", outFile)
+                runOnUiThread {
+                    try {
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "image/png"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            clipData = ClipData.newRawUri("Pulse", uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        val chooser = Intent.createChooser(sendIntent, "Sdílet kartu")
+                        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        startActivity(chooser)
+                    } catch (_: Exception) {}
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
         fun copyToClipboard(text: String): Boolean {
             return try {
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false

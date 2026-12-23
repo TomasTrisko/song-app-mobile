@@ -62,7 +62,8 @@
   }
 
   function coverHtmlSmall(song, size = 22) {
-    if (song?.coverFile) return `<img class="cover-img" src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(song._ts || song.id || "")}" alt="" />`;
+    const ver = typeof getCoverVersion === "function" ? getCoverVersion(song) : String(song?._ts || song?.coverUpdatedAt || song?.metaUpdatedAt || song?.id || "");
+    if (song?.coverFile) return `<img class="cover-img" src="${escapeHtml(song.coverFile)}?v=${encodeURIComponent(ver)}" alt="" />`;
     return `<div class="cover-placeholder" style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:${song ? gradientFor(song.id) : "#1b1f2e"}">${ICONS.music(size)}</div>`;
   }
 
@@ -111,6 +112,21 @@
         </div>
         <div class="sheet-body" id="lyricCardBody" style="overflow-y:auto;"></div>
         <div class="sheet-foot" id="lyricCardFooter" style="display:flex;gap:8px;justify-content:space-between;align-items:center;padding:12px 16px;border-top:1px solid var(--border);"></div>
+      </div>
+    </div>
+
+    <!-- BPM TESTER SHEET -->
+    <div class="sheet-overlay" id="bpmTesterSheet" style="z-index:168;">
+      <div class="sheet sheet-tall fun-sheet-tall">
+        <div class="sheet-handle"><span></span></div>
+        <div class="sheet-head">
+          <h2>BPM Tester &amp; Korekce</h2>
+          <button type="button" class="icon-pill icon-pill-sm" id="closeBpmTesterBtn" title="Zavřít">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+        <div class="sheet-body" id="bpmTesterBody" style="overflow-y:auto;"></div>
+        <div class="sheet-foot" id="bpmTesterFooter" style="display:flex;gap:8px;justify-content:space-between;align-items:center;padding:12px 16px;border-top:1px solid var(--border);"></div>
       </div>
     </div>
   `;
@@ -721,15 +737,152 @@
   });
 
   // ===================== 3. LYRIC QUOTE CARD GENERATOR (HD PNG) =====================
-  const lcard = {
-    song: null,
-    lines: [],
-    selected: [],
-    isTranslated: false,
+  const LCARD_DEFAULT_PREFS = {
     style: "dynamic",
     ratio: "square",
-    coverImg: null,
+    layout: "classic",
+    font: "sans",
+    align: "left",
+    fontScale: "auto",
+    bgTone: "balanced",
+    grain: false,
+    showCover: true,
+    coverShape: "rounded",
+    showQuotes: false,
+    showWatermark: true,
+    watermarkText: "PULSE",
+    showMeta: false,
+    langMode: "auto",
+    translateTitle: true,
+    focusLineMode: false,
   };
+
+  const LCARD_RATIOS = {
+    square: { w: 1080, h: 1080, maxLines: 6, label: "1:1" },
+    portrait: { w: 1080, h: 1350, maxLines: 6, label: "4:5" },
+    story: { w: 1080, h: 1920, maxLines: 8, label: "9:16" },
+    wide: { w: 1920, h: 1080, maxLines: 5, label: "16:9" },
+  };
+
+  const LCARD_STYLES = [
+    ["dynamic", "Color-Dynamic"],
+    ["blur", "Rozmazaný"],
+    ["polaroid", "Polaroid"],
+    ["amoled", "AMOLED"],
+    ["minimal", "Minimal"],
+    ["vinyl", "Vinyl"],
+    ["neon", "Neon"],
+    ["player", "Přehrávač"],
+  ];
+
+  const LCARD_FONTS = [
+    ["sans", "Sans"],
+    ["serif", "Serif"],
+    ["mono", "Mono"],
+    ["condensed", "Plakát"],
+  ];
+
+  const lcard = {
+    song: null,
+    entries: [],
+    hasTranslation: false,
+    globalUsesTr: false,
+    trTitle: "",
+    selected: [],
+    focusIdx: null,
+    tab: "lines",
+    editMode: false,
+    editedOrig: {},
+    editedTr: {},
+    coverImg: null,
+    palette: [],
+    customColors: null,
+    colorSlot: 0,
+  };
+
+  let lcardGrainCanvas = null;
+  let lcardBlurCanvas = null;
+
+  function getCardPrefs() {
+    const base = (typeof DEFAULT_SETTINGS !== "undefined" && DEFAULT_SETTINGS.lyricCardPrefs) ? DEFAULT_SETTINGS.lyricCardPrefs : LCARD_DEFAULT_PREFS;
+    const saved = (state.settings && state.settings.lyricCardPrefs && typeof state.settings.lyricCardPrefs === "object") ? state.settings.lyricCardPrefs : {};
+    return { ...LCARD_DEFAULT_PREFS, ...base, ...saved };
+  }
+
+  function saveCardPref(key, val, immediate = false) {
+    if (!state.settings.lyricCardPrefs || typeof state.settings.lyricCardPrefs !== "object") {
+      state.settings.lyricCardPrefs = { ...getCardPrefs() };
+    }
+    state.settings.lyricCardPrefs[key] = val;
+    if (typeof saveSettings === "function") saveSettings(immediate);
+  }
+
+  function getRatioCfg(ratio) {
+    return LCARD_RATIOS[ratio] || LCARD_RATIOS.square;
+  }
+
+  function resolveCardLangMode(prefs) {
+    if (!lcard.hasTranslation) return "original";
+    const m = prefs.langMode || "auto";
+    if (m === "auto") return lcard.globalUsesTr ? "translated" : "original";
+    return m;
+  }
+
+  function formatCardTime(sec) {
+    if (!isFinite(sec) || sec < 0) return "";
+    if (typeof formatTime === "function") return formatTime(sec);
+    const s = Math.floor(sec);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function getEntryDisplay(entry, mode) {
+    const orig = Object.prototype.hasOwnProperty.call(lcard.editedOrig, entry.idx) ? lcard.editedOrig[entry.idx] : entry.origText;
+    const hasTrEdit = Object.prototype.hasOwnProperty.call(lcard.editedTr, entry.idx);
+    const tr = hasTrEdit ? lcard.editedTr[entry.idx] : (entry.trText || entry.origText);
+    if (mode === "translated") return { primary: tr, secondary: "" };
+    if (mode === "both") return { primary: orig, secondary: (hasTrEdit || entry.trText) ? tr : "" };
+    return { primary: orig, secondary: "" };
+  }
+
+  function getCardFontStack(fontKey) {
+    if (fontKey === "serif") return 'Georgia, "Times New Roman", "Noto Serif", serif';
+    if (fontKey === "mono") return 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    if (fontKey === "condensed") return '"Arial Narrow", "Roboto Condensed", system-ui, sans-serif';
+    return "system-ui, -apple-system, Roboto, sans-serif";
+  }
+
+  function getCardGrainCanvas() {
+    if (lcardGrainCanvas) return lcardGrainCanvas;
+    const c = document.createElement("canvas");
+    c.width = 256;
+    c.height = 256;
+    const g = c.getContext("2d");
+    const img = g.createImageData(256, 256);
+    const d = img.data;
+    let seed = 1337;
+    for (let i = 0; i < d.length; i += 4) {
+      seed = (seed * 16807) % 2147483647;
+      const v = seed & 255;
+      d[i] = v;
+      d[i + 1] = v;
+      d[i + 2] = v;
+      d[i + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    lcardGrainCanvas = c;
+    return c;
+  }
+
+  function clampSelectedToRatio(prefs) {
+    const maxL = getRatioCfg(prefs.ratio).maxLines;
+    if (lcard.selected.length > maxL) {
+      lcard.selected = [...lcard.selected].sort((a, b) => a - b).slice(0, maxL);
+      showToast(`Formát ${getRatioCfg(prefs.ratio).label} podporuje max ${maxL} řádků.`);
+    }
+    if (lcard.selected.length && !lcard.selected.includes(lcard.focusIdx)) {
+      lcard.focusIdx = lcard.selected[0];
+    }
+  }
 
   function openLyricCard(songOverride = null) {
     const song = songOverride || getSongById(state.playingId || state.selectedId);
@@ -739,34 +892,76 @@
     }
     lcard.song = song;
     const trLang = state.activeTranslationLang || (typeof getSelectedTranslateLang === "function" ? getSelectedTranslateLang() : "");
-    const trCached = trLang && typeof getTranslationCacheKey === "function" ? state.translationCache?.[getTranslationCacheKey(song, trLang)] : null;
-    const useTranslated = Boolean(trCached && state.activeTranslationLang === trLang && state.translationMode !== "original");
+    const ck = trLang && typeof getTranslationCacheKey === "function" ? getTranslationCacheKey(song, trLang) : "";
+    const trCached = ck ? state.translationCache?.[ck] : null;
+    lcard.hasTranslation = Boolean(trCached && Object.keys(trCached).length);
+    lcard.globalUsesTr = Boolean(lcard.hasTranslation && state.activeTranslationLang === trLang && state.translationMode !== "original");
+    lcard.trTitle = (lcard.hasTranslation && ck && state.titleTranslationCache?.[ck]) ? String(state.titleTranslationCache[ck]).trim() : "";
+
     const parsed = parseLyrics(song.lyrics);
     const entries = [];
+    let stanzaId = 0;
+    let prevTime = null;
     parsed.lines.forEach((l, i) => {
-      if (l.isEmpty || !l.text.trim()) return;
-      const trLine = useTranslated && trCached[i] ? String(trCached[i]).trim() : "";
-      entries.push({ idx: i, text: trLine || l.text.trim() });
+      if (l.isEmpty || !l.text.trim()) {
+        if (entries.length) stanzaId++;
+        return;
+      }
+      if (parsed.mode === "lrc" && prevTime !== null && l.time !== null && (l.time - prevTime) >= 4.5 && entries.length) {
+        stanzaId++;
+      }
+      const trLine = lcard.hasTranslation && trCached[i] ? String(trCached[i]).trim() : "";
+      entries.push({
+        idx: entries.length,
+        rawIdx: i,
+        origText: l.text.trim(),
+        trText: trLine,
+        time: isFinite(l.time) ? l.time : null,
+        stanzaId,
+      });
+      if (isFinite(l.time)) prevTime = l.time;
     });
-    lcard.isTranslated = useTranslated;
-    lcard.lines = entries.map((e) => e.text);
-    if (!lcard.lines.length) { showToast("Lyrics jsou prázdné.", true); return; }
+    lcard.entries = entries;
+    if (!lcard.entries.length) { showToast("Lyrics jsou prázdné.", true); return; }
+
+    lcard.editedOrig = {};
+    lcard.editedTr = {};
+    lcard.editMode = false;
+    lcard.tab = "lines";
+    lcard.palette = [];
+    lcard.customColors = null;
+    lcard.colorSlot = 0;
 
     let startIdx = 0;
     if (state.playingId === song.id && state.activeLyricIdx >= 0) {
-      const found = entries.findIndex((e) => e.idx === state.activeLyricIdx);
+      const found = entries.findIndex((e) => e.rawIdx === state.activeLyricIdx);
       if (found >= 0) startIdx = found;
     }
+    const prefs = getCardPrefs();
+    const maxL = getRatioCfg(prefs.ratio).maxLines;
     lcard.selected = [];
-    for (let i = startIdx; i < Math.min(lcard.lines.length, startIdx + 3); i++) lcard.selected.push(i);
+    for (let i = startIdx; i < Math.min(lcard.entries.length, startIdx + Math.min(3, maxL)); i++) {
+      lcard.selected.push(i);
+    }
+    lcard.focusIdx = lcard.selected[0] ?? 0;
     lcard.coverImg = null;
+
     $("lyricCardSheet").classList.add("open");
     renderLyricCardModal();
+
     if (song.coverFile) {
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => { lcard.coverImg = img; drawLyricCardCanvas(); };
-      img.src = `${song.coverFile}?v=${encodeURIComponent(song._ts || "")}`;
+      const ver = typeof getCoverVersion === "function" ? getCoverVersion(song) : String(song?._ts || song?.coverUpdatedAt || song?.metaUpdatedAt || song?.id || "");
+      img.src = `${song.coverFile}?v=${encodeURIComponent(ver)}`;
+      if (typeof extractCoverPalette === "function") {
+        extractCoverPalette(song, (pal) => {
+          if (lcard.song?.id !== song.id) return;
+          lcard.palette = Array.isArray(pal) ? pal : [];
+          updateLyricCardPaletteDOM();
+        });
+      }
     } else {
       drawLyricCardCanvas();
     }
@@ -776,8 +971,27 @@
     $("lyricCardSheet").classList.remove("open");
   }
 
+  function selectActiveStanza() {
+    if (!lcard.entries.length) return;
+    const prefs = getCardPrefs();
+    const maxL = getRatioCfg(prefs.ratio).maxLines;
+    const anchorIdx = lcard.selected.length ? Math.min(...lcard.selected) : 0;
+    const targetStanza = lcard.entries[anchorIdx]?.stanzaId ?? 0;
+    let group = lcard.entries.filter((e) => e.stanzaId === targetStanza).map((e) => e.idx);
+    if (group.length < 2) {
+      group = [];
+      for (let i = anchorIdx; i < Math.min(lcard.entries.length, anchorIdx + Math.min(4, maxL)); i++) group.push(i);
+    }
+    lcard.selected = group.slice(0, maxL);
+    if (!lcard.selected.includes(lcard.focusIdx)) lcard.focusIdx = lcard.selected[0] ?? 0;
+    triggerHaptic("light");
+    showToast(`Vybrána sloka (${lcard.selected.length} řádků)`);
+    renderLyricCardModal();
+  }
+
   function wrapCanvasText(ctx, text, maxWidth) {
-    const words = text.split(/\s+/);
+    const words = String(text || "").split(/\s+/).filter(Boolean);
+    if (!words.length) return [""];
     const out = [];
     let cur = "";
     for (const w of words) {
@@ -794,66 +1008,220 @@
   }
 
   function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
     ctx.closePath();
+  }
+
+  function drawCoverImage(ctx, img, x, y, size, shape, rgb1, rgb2) {
+    ctx.save();
+    if (shape === "circle") {
+      ctx.beginPath();
+      ctx.arc(x + size / 2, y + size / 2, size / 2, 0, Math.PI * 2);
+      ctx.closePath();
+    } else {
+      roundRectPath(ctx, x, y, size, size, Math.round(size * 0.13));
+    }
+    ctx.clip();
+    if (img) {
+      const iw = img.naturalWidth || img.width || size;
+      const ih = img.naturalHeight || img.height || size;
+      const side = Math.min(iw, ih);
+      const sx = Math.round((iw - side) / 2);
+      const sy = Math.round((ih - side) / 2);
+      ctx.drawImage(img, sx, sy, side, side, x, y, size, size);
+    } else {
+      const cg = ctx.createLinearGradient(x, y, x + size, y + size);
+      cg.addColorStop(0, `rgb(${rgb1})`);
+      cg.addColorStop(1, `rgb(${rgb2})`);
+      ctx.fillStyle = cg;
+      ctx.fillRect(x, y, size, size);
+    }
+    ctx.restore();
+  }
+
+  function drawBlurredCoverBg(ctx, img, W, H, tone, rgb1, rgb2) {
+    if (img) {
+      if (!lcardBlurCanvas) {
+        lcardBlurCanvas = document.createElement("canvas");
+        lcardBlurCanvas.width = 96;
+        lcardBlurCanvas.height = 96;
+      }
+      const bctx = lcardBlurCanvas.getContext("2d");
+      const iw = img.naturalWidth || img.width || 100;
+      const ih = img.naturalHeight || img.height || 100;
+      const targetRatio = W / H;
+      const imgRatio = iw / ih;
+      let sw = iw, sh = ih, sx = 0, sy = 0;
+      if (imgRatio > targetRatio) {
+        sw = Math.round(ih * targetRatio);
+        sx = Math.round((iw - sw) / 2);
+      } else {
+        sh = Math.round(iw / targetRatio);
+        sy = Math.round((ih - sh) / 2);
+      }
+      bctx.clearRect(0, 0, 96, 96);
+      bctx.drawImage(img, sx, sy, sw, sh, 0, 0, 96, 96);
+
+      ctx.save();
+      const pad = Math.round(Math.max(W, H) * 0.08);
+      try {
+        ctx.filter = "blur(26px) saturate(1.25)";
+        ctx.drawImage(lcardBlurCanvas, -pad, -pad, W + pad * 2, H + pad * 2);
+      } finally {
+        ctx.filter = "none";
+      }
+      ctx.restore();
+    } else {
+      const g = ctx.createLinearGradient(0, 0, W, H);
+      g.addColorStop(0, `rgb(${rgb1})`);
+      g.addColorStop(0.5, "#141826");
+      g.addColorStop(1, `rgb(${rgb2})`);
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, W, H);
+    }
+    const overlayA = tone === "dark" ? 0.68 : tone === "vivid" ? 0.28 : 0.48;
+    const vg = ctx.createLinearGradient(0, 0, 0, H);
+    vg.addColorStop(0, `rgba(6, 8, 14, ${(overlayA * 0.78).toFixed(2)})`);
+    vg.addColorStop(0.5, `rgba(6, 8, 14, ${overlayA.toFixed(2)})`);
+    vg.addColorStop(1, `rgba(6, 8, 14, ${Math.min(0.86, overlayA + 0.18).toFixed(2)})`);
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function getActiveCardRgb() {
+    if (Array.isArray(lcard.customColors) && lcard.customColors.length === 2 && lcard.customColors[0] && lcard.customColors[1]) {
+      return [
+        `${Math.round(lcard.customColors[0][0])}, ${Math.round(lcard.customColors[0][1])}, ${Math.round(lcard.customColors[0][2])}`,
+        `${Math.round(lcard.customColors[1][0])}, ${Math.round(lcard.customColors[1][1])}, ${Math.round(lcard.customColors[1][2])}`,
+      ];
+    }
+    const rgb1 = getComputedStyle(document.documentElement).getPropertyValue("--accent-rgb").trim() || "139, 92, 246";
+    const rgb2 = getComputedStyle(document.documentElement).getPropertyValue("--accent2-rgb").trim() || "6, 182, 212";
+    return [rgb1, rgb2];
   }
 
   function drawLyricCardCanvas() {
     const canvas = $("lyricCardCanvas");
     if (!canvas || !lcard.song) return;
-    const W = 1080;
-    const H = lcard.ratio === "story" ? 1920 : 1080;
+    const prefs = getCardPrefs();
+    const rCfg = getRatioCfg(prefs.ratio);
+    const W = rCfg.w;
+    const H = rCfg.h;
     canvas.width = W;
     canvas.height = H;
     const ctx = canvas.getContext("2d");
 
-    const rgb1 = getComputedStyle(document.documentElement).getPropertyValue("--accent-rgb").trim() || "139, 92, 246";
-    const rgb2 = getComputedStyle(document.documentElement).getPropertyValue("--accent2-rgb").trim() || "6, 182, 212";
+    const [rgb1, rgb2] = getActiveCardRgb();
+    const style = prefs.style || "dynamic";
+    const tone = prefs.bgTone || "balanced";
+    const isLight = style === "polaroid";
+    const isWide = prefs.ratio === "wide";
+    const isStory = prefs.ratio === "story";
+    const isPortrait = prefs.ratio === "portrait";
+    const layout = prefs.layout || "classic";
+    const align = prefs.align || "left";
+    const fontStack = getCardFontStack(prefs.font);
+    const fontWeightMain = prefs.font === "condensed" ? 800 : prefs.font === "serif" ? 700 : prefs.font === "mono" ? 700 : 800;
 
-    if (lcard.style === "minimal") {
+    if (style === "blur") {
+      drawBlurredCoverBg(ctx, lcard.coverImg, W, H, tone, rgb1, rgb2);
+    } else if (style === "polaroid") {
+      const paper = tone === "dark" ? "#e9e4d9" : tone === "vivid" ? "#fbf9f4" : "#f4f0e8";
+      ctx.fillStyle = paper;
+      ctx.fillRect(0, 0, W, H);
+      const pg = ctx.createRadialGradient(W * 0.85, H * 0.12, 40, W * 0.85, H * 0.12, W * 0.85);
+      pg.addColorStop(0, `rgba(${rgb1}, ${tone === "vivid" ? 0.16 : 0.08})`);
+      pg.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = pg;
+      ctx.fillRect(0, 0, W, H);
+      ctx.strokeStyle = "rgba(20, 23, 32, 0.14)";
+      ctx.lineWidth = 4;
+      roundRectPath(ctx, 36, 36, W - 72, H - 72, 28);
+      ctx.stroke();
+    } else if (style === "amoled") {
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, W, H);
+      const glowA = tone === "dark" ? 0.18 : tone === "vivid" ? 0.42 : 0.28;
+      const barW = 10;
+      const ag = ctx.createLinearGradient(0, 0, 0, H);
+      ag.addColorStop(0, `rgb(${rgb1})`);
+      ag.addColorStop(1, `rgb(${rgb2})`);
+      ctx.fillStyle = ag;
+      ctx.fillRect(0, 0, barW, H);
+      const rad = ctx.createRadialGradient(0, H * 0.5, 20, 0, H * 0.5, W * 0.62);
+      rad.addColorStop(0, `rgba(${rgb1}, ${glowA})`);
+      rad.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = rad;
+      ctx.fillRect(0, 0, W, H);
+    } else if (style === "minimal") {
       ctx.fillStyle = "#090b10";
       ctx.fillRect(0, 0, W, H);
-      ctx.strokeStyle = `rgba(${rgb1}, 0.45)`;
+      const strokeA = tone === "dark" ? 0.3 : tone === "vivid" ? 0.72 : 0.48;
+      ctx.strokeStyle = `rgba(${rgb1}, ${strokeA})`;
       ctx.lineWidth = 6;
       roundRectPath(ctx, 42, 42, W - 84, H - 84, 42);
       ctx.stroke();
-    } else if (lcard.style === "vinyl") {
+    } else if (style === "vinyl") {
       const bg = ctx.createLinearGradient(0, 0, W, H);
-      bg.addColorStop(0, "#12131c");
-      bg.addColorStop(1, "#08090e");
+      bg.addColorStop(0, tone === "vivid" ? "#1b1d2b" : "#12131c");
+      bg.addColorStop(1, "#07080d");
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
       ctx.save();
-      ctx.translate(W * 0.82, H * 0.2);
-      for (let r = 120; r < 460; r += 18) {
+      ctx.translate(W * (isWide ? 0.88 : 0.82), H * 0.22);
+      const maxR = Math.round(Math.min(W, H) * 0.46);
+      for (let r = 115; r < maxR; r += 18) {
         ctx.beginPath();
         ctx.arc(0, 0, r, 0, Math.PI * 2);
-        ctx.strokeStyle = "rgba(255,255,255,0.05)";
+        ctx.strokeStyle = `rgba(255,255,255,${tone === "vivid" ? 0.08 : 0.05})`;
         ctx.lineWidth = 2;
         ctx.stroke();
       }
       ctx.beginPath();
-      ctx.arc(0, 0, 110, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(${rgb1}, 0.25)`;
+      ctx.arc(0, 0, 108, 0, Math.PI * 2);
+      ctx.fillStyle = `rgba(${rgb1}, ${tone === "vivid" ? 0.4 : 0.26})`;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(0, 0, 22, 0, Math.PI * 2);
+      ctx.fillStyle = "#090b10";
       ctx.fill();
       ctx.restore();
-    } else if (lcard.style === "neon") {
+    } else if (style === "neon") {
       ctx.fillStyle = "#06070c";
       ctx.fillRect(0, 0, W, H);
+      const gA1 = tone === "dark" ? 0.36 : tone === "vivid" ? 0.72 : 0.55;
+      const gA2 = tone === "dark" ? 0.3 : tone === "vivid" ? 0.65 : 0.48;
       const g1 = ctx.createRadialGradient(W * 0.2, H * 0.22, 40, W * 0.2, H * 0.22, W * 0.72);
-      g1.addColorStop(0, `rgba(${rgb1}, 0.55)`);
+      g1.addColorStop(0, `rgba(${rgb1}, ${gA1})`);
       g1.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = g1;
       ctx.fillRect(0, 0, W, H);
-      const g2 = ctx.createRadialGradient(W * 0.85, H * 0.78, 40, W * 0.85, H * 0.78, W * 0.7);
-      g2.addColorStop(0, `rgba(${rgb2}, 0.48)`);
+      const g2 = ctx.createRadialGradient(W * 0.84, H * 0.78, 40, W * 0.84, H * 0.78, W * 0.7);
+      g2.addColorStop(0, `rgba(${rgb2}, ${gA2})`);
       g2.addColorStop(1, "rgba(0,0,0,0)");
       ctx.fillStyle = g2;
+      ctx.fillRect(0, 0, W, H);
+    } else if (style === "player") {
+      const bg = ctx.createLinearGradient(0, 0, W, H);
+      bg.addColorStop(0, "#101422");
+      bg.addColorStop(1, "#07090f");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, W, H);
+      const gTop = ctx.createRadialGradient(W * 0.5, 0, 40, W * 0.5, 0, Math.max(W, H) * 0.78);
+      gTop.addColorStop(0, `rgba(${rgb1}, ${tone === "dark" ? 0.28 : tone === "vivid" ? 0.58 : 0.42})`);
+      gTop.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = gTop;
+      ctx.fillRect(0, 0, W, H);
+      const gBot = ctx.createRadialGradient(W * 0.85, H, 30, W * 0.85, H, Math.max(W, H) * 0.55);
+      gBot.addColorStop(0, `rgba(${rgb2}, ${tone === "dark" ? 0.16 : 0.28})`);
+      gBot.addColorStop(1, "rgba(0,0,0,0)");
+      ctx.fillStyle = gBot;
       ctx.fillRect(0, 0, W, H);
     } else {
       const bg = ctx.createLinearGradient(0, 0, W, H);
@@ -862,84 +1230,284 @@
       bg.addColorStop(1, `rgb(${rgb2})`);
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
-      ctx.fillStyle = "rgba(8, 10, 16, 0.54)";
+      const dim = tone === "dark" ? 0.7 : tone === "vivid" ? 0.3 : 0.5;
+      ctx.fillStyle = `rgba(8, 10, 16, ${dim})`;
       ctx.fillRect(0, 0, W, H);
     }
 
-    const padX = 96;
-    const headerY = lcard.ratio === "story" ? 210 : 86;
-    const covSize = 300;
-    ctx.save();
-    roundRectPath(ctx, padX, headerY, covSize, covSize, 36);
-    ctx.clip();
-    if (lcard.coverImg) {
-      const iw = lcard.coverImg.naturalWidth || lcard.coverImg.width || covSize;
-      const ih = lcard.coverImg.naturalHeight || lcard.coverImg.height || covSize;
-      const side = Math.min(iw, ih);
-      const sx = Math.round((iw - side) / 2);
-      const sy = Math.round((ih - side) / 2);
-      ctx.drawImage(lcard.coverImg, sx, sy, side, side, padX, headerY, covSize, covSize);
+    const inkMain = isLight ? "#141720" : "#ffffff";
+    const inkSub = isLight ? "rgba(20, 23, 32, 0.66)" : "rgba(255, 255, 255, 0.74)";
+    const inkMuted = isLight ? "rgba(20, 23, 32, 0.48)" : "rgba(255, 255, 255, 0.52)";
+
+    const padX = isWide ? 116 : 92;
+    const topPad = isStory ? 180 : isPortrait ? 104 : isWide ? 76 : 84;
+    const footerReserve = style === "player" ? (isStory ? 260 : isWide ? 188 : 210) : (isStory ? 150 : isWide ? 96 : 108);
+
+    const langMode = resolveCardLangMode(prefs);
+    const useTrTitle = lcard.hasTranslation && prefs.translateTitle !== false && (langMode === "translated" || langMode === "both");
+    const cardTitle = (useTrTitle && lcard.trTitle) ? lcard.trTitle : (lcard.song.title || "Bez názvu");
+    const cardArtist = lcard.song.artist || "Neznámý interpret";
+
+    let areaTop = topPad;
+    let areaBottom = H - footerReserve;
+
+    if (layout === "classic") {
+      const covSize = prefs.showCover ? (isWide ? 180 : isStory ? 270 : 230) : 0;
+      const metaX = prefs.showCover ? padX + covSize + 36 : padX;
+      const metaMaxW = W - metaX - padX;
+      if (prefs.showCover) {
+        drawCoverImage(ctx, lcard.coverImg, padX, topPad, covSize, prefs.coverShape, rgb1, rgb2);
+      }
+      ctx.textAlign = "left";
+      ctx.fillStyle = inkMain;
+      const tSize = isWide ? 48 : 52;
+      const tLineH = Math.round(tSize * 1.16);
+      const aSize = isWide ? 32 : 36;
+      ctx.font = `800 ${tSize}px ${fontStack}`;
+      const titleLines = wrapCanvasText(ctx, cardTitle, metaMaxW).slice(0, 2);
+      const metaH = titleLines.length * tLineH + 12 + aSize;
+      const blockH = prefs.showCover ? covSize : metaH;
+      const startY = topPad + Math.max(0, (blockH - metaH) / 2) + Math.round(tSize * 0.86);
+      titleLines.forEach((tl, i) => ctx.fillText(tl, metaX, startY + i * tLineH));
+      ctx.fillStyle = inkSub;
+      ctx.font = `600 ${aSize}px ${fontStack}`;
+      const artistTxt = wrapCanvasText(ctx, cardArtist, metaMaxW)[0] || "";
+      ctx.fillText(artistTxt, metaX, startY + (titleLines.length - 1) * tLineH + 12 + aSize);
+      areaTop = topPad + blockH + (isWide ? 34 : 48);
+    } else if (layout === "centered") {
+      const covSize = prefs.showCover ? (isWide ? 170 : isStory ? 290 : 210) : 0;
+      let curY = topPad;
+      if (prefs.showCover) {
+        drawCoverImage(ctx, lcard.coverImg, Math.round((W - covSize) / 2), curY, covSize, prefs.coverShape, rgb1, rgb2);
+        curY += covSize + (isWide ? 24 : 34);
+      }
+      ctx.textAlign = "center";
+      ctx.fillStyle = inkMain;
+      const tSize = isWide ? 44 : 50;
+      ctx.font = `800 ${tSize}px ${fontStack}`;
+      const titleLines = wrapCanvasText(ctx, cardTitle, W - padX * 2).slice(0, 2);
+      titleLines.forEach((tl, i) => ctx.fillText(tl, W / 2, curY + Math.round(tSize * 0.82) + i * Math.round(tSize * 1.15)));
+      curY += titleLines.length * Math.round(tSize * 1.15) + 10;
+      ctx.fillStyle = inkSub;
+      ctx.font = `600 ${isWide ? 30 : 34}px ${fontStack}`;
+      const artistTxt = wrapCanvasText(ctx, cardArtist, W - padX * 2)[0] || "";
+      ctx.fillText(artistTxt, W / 2, curY + 26);
+      curY += 54;
+      areaTop = curY + 12;
+      ctx.textAlign = "left";
     } else {
-      const cg = ctx.createLinearGradient(padX, headerY, padX + covSize, headerY + covSize);
-      cg.addColorStop(0, `rgb(${rgb1})`);
-      cg.addColorStop(1, `rgb(${rgb2})`);
-      ctx.fillStyle = cg;
-      ctx.fillRect(padX, headerY, covSize, covSize);
+      const covSize = prefs.showCover ? (isWide ? 96 : 112) : 0;
+      const barH = Math.max(covSize, 96);
+      const barY = H - footerReserve - barH - (isStory ? 26 : 18);
+      if (prefs.showCover) {
+        drawCoverImage(ctx, lcard.coverImg, padX, barY, covSize, prefs.coverShape, rgb1, rgb2);
+      }
+      const metaX = prefs.showCover ? padX + covSize + 28 : padX;
+      const metaMaxW = W - metaX - padX;
+      ctx.textAlign = "left";
+      ctx.fillStyle = inkMain;
+      ctx.font = `800 38px ${fontStack}`;
+      const tTxt = wrapCanvasText(ctx, cardTitle, metaMaxW)[0] || "";
+      ctx.fillText(tTxt, metaX, barY + Math.round(barH * 0.44));
+      ctx.fillStyle = inkSub;
+      ctx.font = `600 28px ${fontStack}`;
+      const aTxt = wrapCanvasText(ctx, cardArtist, metaMaxW)[0] || "";
+      ctx.fillText(aTxt, metaX, barY + Math.round(barH * 0.80));
+      areaTop = topPad + (isWide ? 16 : 24);
+      areaBottom = barY - (isWide ? 30 : 44);
     }
-    ctx.restore();
 
-    const metaX = padX + covSize + 36;
-    const metaMaxW = W - metaX - padX;
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "800 56px system-ui, -apple-system, Roboto, sans-serif";
-    const cardTitle = typeof getDisplaySongTitle === "function" ? getDisplaySongTitle(lcard.song) : (lcard.song.title || "Bez názvu");
-    const titleLines = wrapCanvasText(ctx, cardTitle, metaMaxW).slice(0, 2);
-    const titleLineH = 64;
-    const artistGap = 14;
-    const artistFontH = 40;
-    const metaTotalH = titleLines.length * titleLineH + artistGap + artistFontH;
-    const metaStartY = headerY + Math.max(0, (covSize - metaTotalH) / 2) + 50;
-    titleLines.forEach((tl, idx) => ctx.fillText(tl, metaX, metaStartY + idx * titleLineH));
+    const chosenIdxs = [...lcard.selected].sort((a, b) => a - b);
+    const chosenEntries = chosenIdxs.map((i) => lcard.entries[i]).filter(Boolean);
+    const quoteItems = chosenEntries.length ? chosenEntries : [lcard.entries[0]];
+    const firstSelectedEntry = quoteItems[0];
 
-    ctx.fillStyle = "rgba(255,255,255,0.78)";
-    ctx.font = "600 40px system-ui, -apple-system, Roboto, sans-serif";
-    const artistText = wrapCanvasText(ctx, lcard.song.artist || "Neznámý interpret", metaMaxW)[0] || "";
-    ctx.fillText(artistText, metaX, metaStartY + (titleLines.length - 1) * titleLineH + artistGap + artistFontH);
+    const scaleMult = prefs.fontScale === "sm" ? 0.84 : prefs.fontScale === "lg" ? 1.16 : 1.0;
+    const baseMax = isWide ? 62 : isStory ? 68 : quoteItems.length >= 5 ? 46 : quoteItems.length >= 4 ? 52 : quoteItems.length === 3 ? 58 : 66;
+    let fontSize = Math.round(baseMax * scaleMult);
+    const quoteMaxW = W - padX * 2;
+    const availH = Math.max(120, areaBottom - areaTop);
 
-    const chosen = [...lcard.selected].sort((a, b) => a - b).map((i) => lcard.lines[i]).filter(Boolean);
-    const quoteLines = chosen.length ? chosen : [lcard.lines[0]];
-    const fontSize = quoteLines.length >= 4 ? 50 : quoteLines.length === 3 ? 58 : 66;
-    const lineHeight = Math.round(fontSize * 1.32);
-    ctx.font = `800 ${fontSize}px system-ui, -apple-system, Roboto, sans-serif`;
+    function measureQuoteBlock(fs) {
+      const lh = Math.round(fs * 1.28);
+      const secFs = Math.max(20, Math.round(fs * 0.62));
+      const secLh = Math.round(secFs * 1.24);
+      const itemGap = Math.round(fs * (langMode === "both" ? 0.56 : 0.44));
+      const measured = [];
+      let totalH = 0;
 
-    const wrappedAll = [];
-    for (const ql of quoteLines) {
-      const wrapped = wrapCanvasText(ctx, ql, W - padX * 2);
-      wrappedAll.push(...wrapped, "");
+      quoteItems.forEach((entry, qIdx) => {
+        const disp = getEntryDisplay(entry, langMode);
+        let pText = disp.primary;
+        if (prefs.showQuotes) {
+          if (qIdx === 0) pText = `„${pText}`;
+          if (qIdx === quoteItems.length - 1 && !disp.secondary) pText = `${pText}“`;
+        }
+        ctx.font = `${fontWeightMain} ${fs}px ${fontStack}`;
+        const pLines = wrapCanvasText(ctx, pText, quoteMaxW);
+        let sLines = [];
+        if (disp.secondary) {
+          let sText = disp.secondary;
+          if (prefs.showQuotes && qIdx === quoteItems.length - 1) sText = `${sText}“`;
+          ctx.font = `500 ${secFs}px ${fontStack}`;
+          sLines = wrapCanvasText(ctx, sText, quoteMaxW);
+        }
+        const entryH = pLines.length * lh + (sLines.length ? Math.round(fs * 0.14) + sLines.length * secLh : 0);
+        measured.push({ entry, pLines, sLines, entryH });
+        totalH += entryH + (qIdx < quoteItems.length - 1 ? itemGap : 0);
+      });
+      return { measured, totalH, lh, secFs, secLh, itemGap };
     }
-    if (wrappedAll[wrappedAll.length - 1] === "") wrappedAll.pop();
 
-    const blockHeight = wrappedAll.reduce((acc, l) => acc + (l === "" ? Math.round(lineHeight * 0.45) : lineHeight), 0);
-    const areaTop = headerY + covSize + 48;
-    const areaBottom = H - (lcard.ratio === "story" ? 230 : 140);
-    let y = Math.max(areaTop + fontSize, areaTop + (areaBottom - areaTop - blockHeight) / 2 + fontSize);
-
-    ctx.fillStyle = "#ffffff";
-    if (lcard.style === "neon") {
-      ctx.shadowColor = `rgba(${rgb1}, 0.7)`;
-      ctx.shadowBlur = 24;
+    let layoutBlock = measureQuoteBlock(fontSize);
+    while (layoutBlock.totalH > availH && fontSize > 24) {
+      fontSize = Math.max(24, fontSize - 3);
+      layoutBlock = measureQuoteBlock(fontSize);
     }
-    for (const ln of wrappedAll) {
-      if (ln === "") { y += Math.round(lineHeight * 0.45); continue; }
-      ctx.fillText(ln, padX, y);
-      y += lineHeight;
-    }
-    ctx.shadowBlur = 0;
 
-    const footY = H - (lcard.ratio === "story" ? 130 : 72);
-    ctx.fillStyle = "rgba(255,255,255,0.55)";
-    ctx.font = "700 28px system-ui, -apple-system, Roboto, sans-serif";
-    ctx.fillText("PULSE", padX, footY);
+    let curY = areaTop + Math.max(0, (availH - layoutBlock.totalH) / 2);
+    const anchorX = align === "center" ? W / 2 : padX;
+    ctx.textAlign = align === "center" ? "center" : "left";
+
+    const focusActive = Boolean(prefs.focusLineMode && quoteItems.length > 1);
+    const activeFocusIdx = quoteItems.some((e) => e.idx === lcard.focusIdx) ? lcard.focusIdx : quoteItems[0].idx;
+
+    for (let qi = 0; qi < layoutBlock.measured.length; qi++) {
+      const m = layoutBlock.measured[qi];
+      const isFocused = !focusActive || m.entry.idx === activeFocusIdx;
+      const alpha = isFocused ? 1.0 : 0.42;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = inkMain;
+      ctx.font = `${fontWeightMain} ${fontSize}px ${fontStack}`;
+      if (style === "neon" && isFocused) {
+        ctx.shadowColor = `rgba(${rgb1}, 0.72)`;
+        ctx.shadowBlur = 24;
+      }
+      for (const ln of m.pLines) {
+        ctx.fillText(ln, anchorX, curY + Math.round(fontSize * 0.86));
+        curY += layoutBlock.lh;
+      }
+      ctx.shadowBlur = 0;
+      if (m.sLines.length) {
+        curY += Math.round(fontSize * 0.14);
+        ctx.globalAlpha = alpha * 0.74;
+        ctx.fillStyle = inkSub;
+        ctx.font = `500 ${layoutBlock.secFs}px ${fontStack}`;
+        for (const sln of m.sLines) {
+          ctx.fillText(sln, anchorX, curY + Math.round(layoutBlock.secFs * 0.86));
+          curY += layoutBlock.secLh;
+        }
+      }
+      ctx.restore();
+      if (qi < layoutBlock.measured.length - 1) curY += layoutBlock.itemGap;
+    }
+    ctx.textAlign = "left";
+
+    if (style === "player") {
+      const barY = H - (isStory ? 210 : isWide ? 148 : 168);
+      const trackW = W - padX * 2;
+      const trackH = 10;
+      const dur = (typeof audioEl !== "undefined" && state.playingId === lcard.song.id && isFinite(audioEl.duration) && audioEl.duration > 0)
+        ? audioEl.duration
+        : (isFinite(Number(lcard.song.duration)) && Number(lcard.song.duration) > 0 ? Number(lcard.song.duration) : 0);
+      const curSec = (firstSelectedEntry && firstSelectedEntry.time !== null)
+        ? firstSelectedEntry.time
+        : ((typeof audioEl !== "undefined" && state.playingId === lcard.song.id && isFinite(audioEl.currentTime)) ? audioEl.currentTime : 0);
+      const pct = dur > 0 ? Math.max(0.05, Math.min(0.95, curSec / dur)) : 0.38;
+
+      ctx.fillStyle = "rgba(255,255,255,0.18)";
+      roundRectPath(ctx, padX, barY, trackW, trackH, 999);
+      ctx.fill();
+
+      const fillW = Math.round(trackW * pct);
+      const pg = ctx.createLinearGradient(padX, barY, padX + fillW, barY);
+      pg.addColorStop(0, `rgb(${rgb1})`);
+      pg.addColorStop(1, `rgb(${rgb2})`);
+      ctx.fillStyle = pg;
+      roundRectPath(ctx, padX, barY, fillW, trackH, 999);
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(padX + fillW, barY + trackH / 2, 13, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+
+      if (dur > 0 || curSec > 0) {
+        ctx.fillStyle = inkMuted;
+        ctx.font = `600 22px ${fontStack}`;
+        ctx.textAlign = "left";
+        ctx.fillText(formatCardTime(curSec) || "0:00", padX, barY + 38);
+        if (dur > 0) {
+          ctx.textAlign = "right";
+          ctx.fillText(formatCardTime(dur), W - padX, barY + 38);
+        }
+      }
+
+      const cy = barY + (isStory ? 84 : 64);
+      const cx = W / 2;
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#0b0d14";
+      ctx.beginPath();
+      ctx.moveTo(cx - 8, cy - 13);
+      ctx.lineTo(cx + 14, cy);
+      ctx.lineTo(cx - 8, cy + 13);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "rgba(255,255,255,0.82)";
+      ctx.beginPath();
+      ctx.moveTo(cx - 72, cy - 12);
+      ctx.lineTo(cx - 92, cy);
+      ctx.lineTo(cx - 72, cy + 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillRect(cx - 97, cy - 12, 4, 24);
+      ctx.beginPath();
+      ctx.moveTo(cx + 72, cy - 12);
+      ctx.lineTo(cx + 92, cy);
+      ctx.lineTo(cx + 72, cy + 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillRect(cx + 93, cy - 12, 4, 24);
+      ctx.textAlign = "left";
+    }
+
+    const footY = H - (isStory ? 96 : isWide ? 48 : 56);
+    if (prefs.showWatermark !== false) {
+      const wm = String(prefs.watermarkText || "PULSE").trim().slice(0, 28) || "PULSE";
+      ctx.fillStyle = inkMuted;
+      ctx.font = `700 26px ${fontStack}`;
+      ctx.textAlign = "left";
+      ctx.fillText(wm, padX, footY);
+    }
+    if (prefs.showMeta) {
+      const parts = [];
+      if (firstSelectedEntry && firstSelectedEntry.time !== null) parts.push(formatCardTime(firstSelectedEntry.time));
+      if (lcard.song.bpm) parts.push(`${Math.round(Number(lcard.song.bpm))} BPM`);
+      if (parts.length) {
+        ctx.fillStyle = inkMuted;
+        ctx.font = `700 24px ${fontStack}`;
+        ctx.textAlign = "right";
+        ctx.fillText(parts.join(" · "), W - padX, footY);
+        ctx.textAlign = "left";
+      }
+    }
+
+    if (prefs.grain) {
+      ctx.save();
+      ctx.globalAlpha = isLight ? 0.055 : 0.075;
+      const pat = ctx.createPattern(getCardGrainCanvas(), "repeat");
+      if (pat) {
+        ctx.fillStyle = pat;
+        ctx.fillRect(0, 0, W, H);
+      }
+      ctx.restore();
+    }
   }
 
   async function saveLyricCardPng() {
@@ -970,83 +1538,919 @@
     }
   }
 
-  function syncLyricCardUI() {
-    const body = $("lyricCardBody");
-    if (!body) return;
-    const lbl = $("lcardCountLabel");
-    if (lbl) lbl.textContent = `Vyber 1 až 5 řádků (${lcard.selected.length}/5)${lcard.isTranslated ? " · Překlad" : ""}`;
-    body.querySelectorAll("[data-lc-line]").forEach((btn) => {
-      btn.classList.toggle("selected", lcard.selected.includes(Number(btn.dataset.lcLine)));
-    });
-    body.querySelectorAll("[data-lc-style]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.lcStyle === lcard.style);
-    });
-    body.querySelectorAll("[data-lc-ratio]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.lcRatio === lcard.ratio);
-    });
-    drawLyricCardCanvas();
+  async function shareLyricCardPng() {
+    const canvas = $("lyricCardCanvas");
+    if (!canvas || !lcard.song) return;
+    const safeName = (lcard.song.title || "lyrics").replace(/[\\/:*?"<>|]+/g, "").trim() || "lyrics";
+    const filename = `Pulse - ${safeName}.png`;
+    const btn = $("lcardShareBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const dataUrl = canvas.toDataURL("image/png");
+      if (window.AndroidApp && typeof window.AndroidApp.shareImage === "function") {
+        const ok = window.AndroidApp.shareImage(dataUrl, filename);
+        if (ok) {
+          triggerHaptic("medium");
+          return;
+        }
+        throw new Error("Nepodařilo se otevřít sdílení.");
+      }
+      if (navigator.share && navigator.canShare) {
+        const blob = await new Promise((res) => canvas.toBlob(res, "image/png"));
+        if (blob) {
+          const file = new File([blob], filename, { type: "image/png" });
+          if (navigator.canShare({ files: [file] })) {
+            await navigator.share({ files: [file], title: lcard.song.title || "Pulse" });
+            return;
+          }
+        }
+      }
+      showToast("Sdílení obrázku není v tomto prostředí dostupné.", true);
+    } catch (err) {
+      if (err && err.name !== "AbortError") showToast(err.message || "Sdílení selhalo.", true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function updateLyricCardPaletteDOM() {
+    const wrap = $("lcardPaletteWrap");
+    if (!wrap) return;
+    if (!lcard.palette.length) {
+      wrap.style.display = "none";
+      return;
+    }
+    wrap.style.display = "";
+    const grid = $("lcardSwatches");
+    if (grid) {
+      grid.innerHTML = lcard.palette.map((rgb, i) => {
+        const isC1 = lcard.customColors?.[0] && lcard.customColors[0][0] === rgb[0] && lcard.customColors[0][1] === rgb[1] && lcard.customColors[0][2] === rgb[2];
+        const isC2 = lcard.customColors?.[1] && lcard.customColors[1][0] === rgb[0] && lcard.customColors[1][1] === rgb[1] && lcard.customColors[1][2] === rgb[2];
+        const badge = isC1 ? "1" : isC2 ? "2" : "";
+        return `<button type="button" class="lcard-swatch ${badge ? "active" : ""}" data-lc-swatch="${i}" style="background:rgb(${rgb[0]},${rgb[1]},${rgb[2]})" title="Použít barvu"><span>${badge}</span></button>`;
+      }).join("");
+    }
+    const [rgb1, rgb2] = getActiveCardRgb();
+    const d1 = $("lcardSlotDot0"), d2 = $("lcardSlotDot1");
+    if (d1) d1.style.background = `rgb(${rgb1})`;
+    if (d2) d2.style.background = `rgb(${rgb2})`;
+    const s0 = $("lcardSlot0"), s1 = $("lcardSlot1");
+    if (s0) s0.classList.toggle("active", lcard.colorSlot === 0);
+    if (s1) s1.classList.toggle("active", lcard.colorSlot === 1);
+  }
+
+  function buildLinesTabHtml(prefs) {
+    const rCfg = getRatioCfg(prefs.ratio);
+    const langMode = resolveCardLangMode(prefs);
+    const hasEdits = Object.keys(lcard.editedOrig).length > 0 || Object.keys(lcard.editedTr).length > 0;
+    const focusActive = Boolean(prefs.focusLineMode && lcard.selected.length > 1);
+    const chosenSorted = [...lcard.selected].sort((a, b) => a - b);
+
+    const langBar = lcard.hasTranslation ? `
+      <div class="lcard-sub-row">
+        <div class="fun-pill-group">
+          ${[["auto", "Auto"], ["original", "Originál"], ["translated", "Překlad"], ["both", "Obojí"]].map(([k, lbl]) =>
+            `<button type="button" class="fun-pill fun-pill-sm ${(prefs.langMode || "auto") === k ? "active" : ""}" data-lc-lang="${k}">${lbl}</button>`
+          ).join("")}
+        </div>
+        ${(langMode === "translated" || langMode === "both") && lcard.trTitle ? `
+          <button type="button" class="lcard-toggle-chip ${prefs.translateTitle !== false ? "active" : ""}" data-lc-toggle="translateTitle">Přeložit název</button>
+        ` : ""}
+      </div>
+    ` : `<div class="lcard-hint">Tip: pro dvojjazyčnou kartu nejdříve zapni překlad skladby.</div>`;
+
+    const editSection = lcard.editMode ? `
+      <div class="lcard-edit-list">
+        ${chosenSorted.map((idx) => {
+          const e = lcard.entries[idx];
+          if (!e) return "";
+          const d = getEntryDisplay(e, langMode);
+          const editTarget = langMode === "translated" ? "tr" : "orig";
+          return `
+            <div class="lcard-edit-row">
+              <input type="text" class="lcard-edit-input" data-lc-edit="${idx}" data-lc-edit-target="${editTarget}" value="${escapeHtml(d.primary)}" placeholder="Text řádku..." />
+              ${langMode === "both" ? `<input type="text" class="lcard-edit-input sub" data-lc-edit="${idx}" data-lc-edit-target="tr" value="${escapeHtml(d.secondary)}" placeholder="Překlad řádku..." />` : ""}
+            </div>
+          `;
+        }).join("")}
+      </div>
+    ` : "";
+
+    const linesHtml = lcard.entries.map((e) => {
+      const isSel = lcard.selected.includes(e.idx);
+      const isFoc = focusActive && lcard.focusIdx === e.idx;
+      const disp = getEntryDisplay(e, langMode);
+      const timeStr = e.time !== null ? formatCardTime(e.time) : "";
+      return `
+        <div class="lcard-line-row ${isSel ? "selected" : ""}">
+          <button type="button" class="lcard-line-btn ${isSel ? "selected" : ""}" data-lc-line="${e.idx}">
+            <span class="lcard-line-txt">${escapeHtml(disp.primary)}${disp.secondary ? `<span class="lcard-line-sub">${escapeHtml(disp.secondary)}</span>` : ""}</span>
+            ${timeStr ? `<span class="lcard-line-time">${timeStr}</span>` : ""}
+          </button>
+          ${focusActive && isSel ? `<button type="button" class="lcard-focus-btn ${isFoc ? "active" : ""}" data-lc-focus="${e.idx}" title="Hlavní řádek">★</button>` : ""}
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="lcard-row-head">
+        <div class="fun-section-label" style="margin:0;" id="lcardCountLabel">Řádky (${lcard.selected.length}/${rCfg.maxLines})</div>
+        <div class="lcard-head-actions">
+          <button type="button" class="lcard-mini-btn" id="lcardStanzaBtn">+ Sloka</button>
+          <button type="button" class="lcard-mini-btn ${lcard.editMode ? "active" : ""}" id="lcardEditToggleBtn">${lcard.editMode ? "Hotovo" : "Upravit"}</button>
+          ${hasEdits ? `<button type="button" class="lcard-mini-btn" id="lcardResetTextBtn">Obnovit</button>` : ""}
+        </div>
+      </div>
+      ${langBar}
+      ${editSection}
+      <div class="lcard-lines-list" id="lcardLinesList">${linesHtml}</div>
+    `;
+  }
+
+  function buildLookTabHtml(prefs) {
+    return `
+      <div class="lcard-group">
+        <div class="fun-section-label">Styl karty</div>
+        <div class="fun-pill-group">
+          ${LCARD_STYLES.map(([k, lbl]) => `<button type="button" class="fun-pill ${prefs.style === k ? "active" : ""}" data-lc-pref="style" data-lc-val="${k}">${lbl}</button>`).join("")}
+        </div>
+      </div>
+      <div class="lcard-group">
+        <div class="fun-section-label">Formát</div>
+        <div class="fun-pill-group">
+          ${Object.entries(LCARD_RATIOS).map(([k, cfg]) => `<button type="button" class="fun-pill ${prefs.ratio === k ? "active" : ""}" data-lc-pref="ratio" data-lc-val="${k}">${cfg.label}</button>`).join("")}
+        </div>
+      </div>
+      <div class="lcard-group">
+        <div class="fun-section-label">Rozvržení</div>
+        <div class="fun-pill-group">
+          ${[["classic", "Nahoře vlevo"], ["centered", "Na střed"], ["bottom", "Patička dole"]].map(([k, lbl]) => `<button type="button" class="fun-pill ${prefs.layout === k ? "active" : ""}" data-lc-pref="layout" data-lc-val="${k}">${lbl}</button>`).join("")}
+        </div>
+      </div>
+      <div class="lcard-group">
+        <div class="fun-section-label">Pozadí &amp; textura</div>
+        <div class="lcard-sub-row">
+          <div class="fun-pill-group">
+            ${[["dark", "Tmavší"], ["balanced", "Vyvážené"], ["vivid", "Živé"]].map(([k, lbl]) => `<button type="button" class="fun-pill fun-pill-sm ${prefs.bgTone === k ? "active" : ""}" data-lc-pref="bgTone" data-lc-val="${k}">${lbl}</button>`).join("")}
+          </div>
+          <button type="button" class="lcard-toggle-chip ${prefs.grain ? "active" : ""}" data-lc-toggle="grain">Zrno</button>
+        </div>
+      </div>
+      <div class="lcard-group" id="lcardPaletteWrap" style="${lcard.palette.length ? "" : "display:none;"}">
+        <div class="fun-section-label">Barvy z coveru</div>
+        <div class="lcard-color-bar">
+          <button type="button" class="lcard-slot-btn ${lcard.colorSlot === 0 ? "active" : ""}" id="lcardSlot0" data-lc-slot="0"><span class="lcard-slot-dot" id="lcardSlotDot0"></span>Barva 1</button>
+          <button type="button" class="lcard-slot-btn ${lcard.colorSlot === 1 ? "active" : ""}" id="lcardSlot1" data-lc-slot="1"><span class="lcard-slot-dot" id="lcardSlotDot1"></span>Barva 2</button>
+          <button type="button" class="lcard-mini-btn" id="lcardColorAutoBtn">Auto</button>
+        </div>
+        <div class="lcard-swatches" id="lcardSwatches"></div>
+      </div>
+    `;
+  }
+
+  function buildTextTabHtml(prefs) {
+    return `
+      <div class="lcard-group">
+        <div class="fun-section-label">Písmo</div>
+        <div class="fun-pill-group">
+          ${LCARD_FONTS.map(([k, lbl]) => `<button type="button" class="fun-pill ${prefs.font === k ? "active" : ""}" data-lc-pref="font" data-lc-val="${k}">${lbl}</button>`).join("")}
+        </div>
+      </div>
+      <div class="lcard-group">
+        <div class="fun-section-label">Zarovnání</div>
+        <div class="fun-pill-group">
+          ${[["left", "Vlevo"], ["center", "Na střed"]].map(([k, lbl]) => `<button type="button" class="fun-pill ${prefs.align === k ? "active" : ""}" data-lc-pref="align" data-lc-val="${k}">${lbl}</button>`).join("")}
+        </div>
+      </div>
+      <div class="lcard-group">
+        <div class="fun-section-label">Velikost textu</div>
+        <div class="fun-pill-group">
+          ${[["sm", "Menší"], ["auto", "Auto"], ["lg", "Větší"]].map(([k, lbl]) => `<button type="button" class="fun-pill ${prefs.fontScale === k ? "active" : ""}" data-lc-pref="fontScale" data-lc-val="${k}">${lbl}</button>`).join("")}
+        </div>
+      </div>
+      <div class="lcard-group">
+        <div class="fun-section-label">Prvky na kartě</div>
+        <div class="lcard-toggle-grid">
+          <button type="button" class="lcard-toggle-chip ${prefs.showCover !== false ? "active" : ""}" data-lc-toggle="showCover">Obal alba</button>
+          ${prefs.showCover !== false ? `<button type="button" class="lcard-toggle-chip ${prefs.coverShape === "circle" ? "active" : ""}" data-lc-pref="coverShape" data-lc-val="${prefs.coverShape === "circle" ? "rounded" : "circle"}">${prefs.coverShape === "circle" ? "Kruh" : "Zaoblený"}</button>` : ""}
+          <button type="button" class="lcard-toggle-chip ${prefs.showQuotes ? "active" : ""}" data-lc-toggle="showQuotes">Uvozovky „…“</button>
+          <button type="button" class="lcard-toggle-chip ${prefs.focusLineMode ? "active" : ""}" data-lc-toggle="focusLineMode">Focus řádek</button>
+          <button type="button" class="lcard-toggle-chip ${prefs.showMeta ? "active" : ""}" data-lc-toggle="showMeta">Čas / BPM</button>
+          <button type="button" class="lcard-toggle-chip ${prefs.showWatermark !== false ? "active" : ""}" data-lc-toggle="showWatermark">Vodoznak</button>
+        </div>
+      </div>
+      ${prefs.showWatermark !== false ? `
+        <div class="lcard-group">
+          <div class="fun-section-label">Text vodoznaku</div>
+          <input type="text" id="lcardWatermarkInput" class="lcard-watermark-input" maxlength="28" value="${escapeHtml(prefs.watermarkText || "PULSE")}" placeholder="PULSE" />
+        </div>
+      ` : ""}
+      <div class="lcard-group" style="padding-top:2px;">
+        <button type="button" class="lcard-mini-btn" id="lcardResetPrefsBtn" style="align-self:flex-start;">Obnovit výchozí styl karty</button>
+      </div>
+    `;
   }
 
   function renderLyricCardModal() {
     const body = $("lyricCardBody");
     const foot = $("lyricCardFooter");
     if (!body || !foot) return;
+    const prefs = getCardPrefs();
+    const listScroll = $("lcardLinesList")?.scrollTop || 0;
+    const panelHtml = lcard.tab === "look" ? buildLookTabHtml(prefs) : lcard.tab === "text" ? buildTextTabHtml(prefs) : buildLinesTabHtml(prefs);
 
     body.innerHTML = `
       <div class="lcard-layout">
         <div class="lcard-preview-col">
           <canvas id="lyricCardCanvas" class="lcard-canvas"></canvas>
         </div>
-        <div>
-          <div class="fun-section-label">Styl karty</div>
-          <div class="fun-pill-group">
-            ${[["dynamic", "Color-Dynamic"], ["minimal", "Minimal"], ["vinyl", "Vinyl"], ["neon", "Neon"]].map(([k, lbl]) =>
-              `<button type="button" class="fun-pill ${lcard.style === k ? "active" : ""}" data-lc-style="${k}">${lbl}</button>`
-            ).join("")}
+        <div class="lcard-controls-col">
+          <div class="lcard-tabs" role="tablist">
+            <button type="button" class="lcard-tab-btn ${lcard.tab === "lines" ? "active" : ""}" data-lc-tab="lines">Řádky</button>
+            <button type="button" class="lcard-tab-btn ${lcard.tab === "look" ? "active" : ""}" data-lc-tab="look">Vzhled</button>
+            <button type="button" class="lcard-tab-btn ${lcard.tab === "text" ? "active" : ""}" data-lc-tab="text">Text &amp; Prvky</button>
           </div>
-        </div>
-        <div>
-          <div class="fun-section-label">Formát</div>
-          <div class="fun-pill-group">
-            <button type="button" class="fun-pill ${lcard.ratio === "square" ? "active" : ""}" data-lc-ratio="square">Čtverec (1:1)</button>
-            <button type="button" class="fun-pill ${lcard.ratio === "story" ? "active" : ""}" data-lc-ratio="story">Story (9:16)</button>
-          </div>
-        </div>
-        <div>
-          <div class="fun-section-label" id="lcardCountLabel">Vyber 1 až 5 řádků (${lcard.selected.length}/5)${lcard.isTranslated ? " · Překlad" : ""}</div>
-          <div class="lcard-lines-list">
-            ${lcard.lines.map((ln, idx) => `<button type="button" class="lcard-line-btn ${lcard.selected.includes(idx) ? "selected" : ""}" data-lc-line="${idx}">${escapeHtml(ln)}</button>`).join("")}
-          </div>
+          <div class="lcard-panel">${panelHtml}</div>
         </div>
       </div>
     `;
+    const newList = $("lcardLinesList");
+    if (newList && listScroll) newList.scrollTop = listScroll;
+
+    if (lcard.tab === "look") updateLyricCardPaletteDOM();
+
     foot.innerHTML = `
       <button type="button" class="btn btn-secondary btn-sm" id="lcardCancelBtn">Zavřít</button>
-      <button type="button" class="btn btn-primary btn-sm" id="lcardDownloadBtn">Uložit PNG</button>
+      <div class="lcard-footer-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="lcardShareBtn">Sdílet</button>
+        <button type="button" class="btn btn-primary btn-sm" id="lcardDownloadBtn">Uložit PNG</button>
+      </div>
     `;
     on("lcardCancelBtn", "click", closeLyricCard);
+    on("lcardShareBtn", "click", shareLyricCardPng);
     on("lcardDownloadBtn", "click", saveLyricCardPng);
     drawLyricCardCanvas();
   }
 
   on("lyricCardBody", "click", (e) => {
+    const tabBtn = e.target.closest("[data-lc-tab]");
+    if (tabBtn) { triggerHaptic("light"); lcard.tab = tabBtn.dataset.lcTab; renderLyricCardModal(); return; }
+
+    if (e.target.closest("#lcardStanzaBtn")) { selectActiveStanza(); return; }
+    if (e.target.closest("#lcardEditToggleBtn")) { triggerHaptic("light"); lcard.editMode = !lcard.editMode; renderLyricCardModal(); return; }
+    if (e.target.closest("#lcardResetTextBtn")) { triggerHaptic("light"); lcard.editedOrig = {}; lcard.editedTr = {}; renderLyricCardModal(); return; }
+    if (e.target.closest("#lcardResetPrefsBtn")) {
+      triggerHaptic("medium");
+      state.settings.lyricCardPrefs = { ...LCARD_DEFAULT_PREFS };
+      lcard.customColors = null;
+      clampSelectedToRatio(getCardPrefs());
+      if (typeof saveSettings === "function") saveSettings(true);
+      renderLyricCardModal();
+      showToast("Styl karty obnoven na výchozí");
+      return;
+    }
+
+    const foc = e.target.closest("[data-lc-focus]");
+    if (foc) {
+      triggerHaptic("light");
+      lcard.focusIdx = Number(foc.dataset.lcFocus);
+      renderLyricCardModal();
+      return;
+    }
+
     const ln = e.target.closest("[data-lc-line]");
     if (ln) {
       triggerHaptic("light");
       const idx = Number(ln.dataset.lcLine);
+      const maxL = getRatioCfg(getCardPrefs().ratio).maxLines;
       if (lcard.selected.includes(idx)) {
-        if (lcard.selected.length > 1) lcard.selected = lcard.selected.filter((x) => x !== idx);
+        if (lcard.selected.length > 1) {
+          lcard.selected = lcard.selected.filter((x) => x !== idx);
+          if (lcard.focusIdx === idx) lcard.focusIdx = lcard.selected[0];
+        }
       } else {
-        if (lcard.selected.length >= 5) { showToast("Můžeš vybrat maximálně 5 řádků.", true); return; }
+        if (lcard.selected.length >= maxL) { showToast(`Pro tento formát můžeš vybrat max ${maxL} řádků.`, true); return; }
         lcard.selected.push(idx);
       }
-      syncLyricCardUI();
+      renderLyricCardModal();
       return;
     }
-    const st = e.target.closest("[data-lc-style]");
-    if (st) { lcard.style = st.dataset.lcStyle; syncLyricCardUI(); return; }
-    const rt = e.target.closest("[data-lc-ratio]");
-    if (rt) { lcard.ratio = rt.dataset.lcRatio; syncLyricCardUI(); return; }
+
+    const langBtn = e.target.closest("[data-lc-lang]");
+    if (langBtn) { triggerHaptic("light"); saveCardPref("langMode", langBtn.dataset.lcLang); renderLyricCardModal(); return; }
+
+    const prefBtn = e.target.closest("[data-lc-pref]");
+    if (prefBtn) {
+      triggerHaptic("light");
+      const key = prefBtn.dataset.lcPref;
+      const val = prefBtn.dataset.lcVal;
+      saveCardPref(key, val);
+      if (key === "ratio") clampSelectedToRatio(getCardPrefs());
+      renderLyricCardModal();
+      return;
+    }
+
+    const togBtn = e.target.closest("[data-lc-toggle]");
+    if (togBtn) {
+      triggerHaptic("light");
+      const key = togBtn.dataset.lcToggle;
+      const cur = getCardPrefs()[key];
+      saveCardPref(key, !cur);
+      if (key === "focusLineMode" && !cur && lcard.selected.length) lcard.focusIdx = lcard.selected[0];
+      renderLyricCardModal();
+      return;
+    }
+
+    const slotBtn = e.target.closest("[data-lc-slot]");
+    if (slotBtn) {
+      triggerHaptic("light");
+      lcard.colorSlot = Number(slotBtn.dataset.lcSlot) === 1 ? 1 : 0;
+      updateLyricCardPaletteDOM();
+      return;
+    }
+
+    if (e.target.closest("#lcardColorAutoBtn")) {
+      triggerHaptic("light");
+      lcard.customColors = null;
+      updateLyricCardPaletteDOM();
+      drawLyricCardCanvas();
+      return;
+    }
+
+    const swBtn = e.target.closest("[data-lc-swatch]");
+    if (swBtn) {
+      triggerHaptic("light");
+      const rgb = lcard.palette[Number(swBtn.dataset.lcSwatch)];
+      if (!rgb) return;
+      if (!lcard.customColors) {
+        const cur1 = lcard.palette[0] || rgb;
+        const cur2 = lcard.palette[1] || rgb;
+        lcard.customColors = [[...cur1], [...cur2]];
+      }
+      lcard.customColors[lcard.colorSlot] = [...rgb];
+      updateLyricCardPaletteDOM();
+      drawLyricCardCanvas();
+      return;
+    }
+  });
+
+  on("lyricCardBody", "input", (e) => {
+    const wm = e.target.closest("#lcardWatermarkInput");
+    if (wm) {
+      saveCardPref("watermarkText", wm.value.slice(0, 28));
+      drawLyricCardCanvas();
+      return;
+    }
+    const ed = e.target.closest("[data-lc-edit]");
+    if (ed) {
+      const idx = Number(ed.dataset.lcEdit);
+      if (ed.dataset.lcEditTarget === "tr") lcard.editedTr[idx] = ed.value;
+      else lcard.editedOrig[idx] = ed.value;
+      drawLyricCardCanvas();
+    }
+  });
+
+  on("lyricCardBody", "keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") {
+      e.stopPropagation();
+      if (e.key === "Escape") e.target.blur();
+    }
+  });
+
+  // ===================== 4. BPM TESTER (VISUAL + METRONOME + CORRECTION) =====================
+  const bpmT = {
+    open: false,
+    songId: null,
+    bpm: null,
+    offsetMs: 0,
+    verified: false,
+    metronomeOn: true,
+    metronomeVol: 0.7,
+    taps: [],
+    rafId: null,
+    schedTimer: null,
+    lastScheduledBeat: -1,
+    audioCtx: null,
+    audioCtxUnlocked: false,
+    audio: new Audio(),
+  };
+  bpmT.audio.preload = "auto";
+
+  function pauseMainAppPlayback() {
+    try { if (!audioEl.paused) audioEl.pause(); } catch {}
+    if (typeof USE_NATIVE_AUDIO !== "undefined" && USE_NATIVE_AUDIO) {
+      try { window.AndroidApp.nativePause(); } catch {}
+    }
+  }
+
+  function unlockTesterAudioCtx() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!bpmT.audioCtx) bpmT.audioCtx = new AC();
+      if (bpmT.audioCtx.state === "suspended") {
+        bpmT.audioCtx.resume().catch(() => {});
+      }
+      if (!bpmT.audioCtxUnlocked) {
+        const silent = bpmT.audioCtx.createBuffer(1, 1, 22050);
+        const src = bpmT.audioCtx.createBufferSource();
+        src.buffer = silent;
+        src.connect(bpmT.audioCtx.destination);
+        src.start(0);
+        bpmT.audioCtxUnlocked = true;
+      }
+      return bpmT.audioCtx;
+    } catch { return null; }
+  }
+
+  function playMetronomeClick(accent, when = 0) {
+    if (!bpmT.metronomeOn || bpmT.metronomeVol <= 0.01) return;
+    const ctx = bpmT.audioCtx;
+    if (!ctx || ctx.state !== "running") return;
+    try {
+      const t = when > ctx.currentTime ? when : ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = accent ? "triangle" : "sine";
+      osc.frequency.setValueAtTime(accent ? 1180 : 840, t);
+      osc.frequency.exponentialRampToValueAtTime(accent ? 520 : 390, t + 0.045);
+      const peak = Math.max(0.02, bpmT.metronomeVol * (accent ? 0.58 : 0.36));
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(peak, t + 0.003);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.065);
+    } catch {}
+  }
+
+  function stopBpmTesterEngine(clearSrc = true) {
+    if (bpmT.rafId !== null) { cancelAnimationFrame(bpmT.rafId); bpmT.rafId = null; }
+    if (bpmT.schedTimer !== null) { clearInterval(bpmT.schedTimer); bpmT.schedTimer = null; }
+    bpmT.lastScheduledBeat = -1;
+    try {
+      bpmT.audio.pause();
+      if (clearSrc) {
+        bpmT.audio.removeAttribute("src");
+        bpmT.audio.load();
+      }
+    } catch {}
+    const orb = $("bpmTBeatOrb");
+    if (orb) orb.classList.remove("pulse", "accent");
+    document.querySelectorAll("#bpmTBeatDots .bpm-t-dot").forEach((d) => d.classList.remove("active", "accent"));
+    const pb = $("bpmTPlayBtn");
+    if (pb) pb.textContent = "Přehrát";
+  }
+
+  function formatTesterTime(sec) {
+    if (!isFinite(sec) || sec < 0) return "0:00";
+    const s = Math.floor(sec);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  function getTesterAudioSongs() {
+    return state.songs.filter((s) => Boolean(s?.audioFile));
+  }
+
+  function getTesterSong() {
+    return bpmT.songId ? getSongById(bpmT.songId) : null;
+  }
+
+  function pickTesterSong(overrideId = null) {
+    const list = getTesterAudioSongs();
+    if (!list.length) return null;
+    if (overrideId) {
+      const exact = list.find((s) => s.id === overrideId);
+      if (exact) return exact;
+    }
+    const unverified = list.find((s) => !s.bpmVerified);
+    if (unverified) return unverified;
+    if (state.playingId) {
+      const pl = list.find((s) => s.id === state.playingId);
+      if (pl) return pl;
+    }
+    if (state.selectedId) {
+      const sel = list.find((s) => s.id === state.selectedId);
+      if (sel) return sel;
+    }
+    return list[0];
+  }
+
+  function getBeatPeriodSec() {
+    return bpmT.bpm && bpmT.bpm > 0 ? 60.0 / bpmT.bpm : 0;
+  }
+
+  function scheduleTesterMetronome() {
+    if (!bpmT.open || bpmT.audio.paused || !bpmT.bpm || bpmT.bpm <= 0) return;
+    const period = getBeatPeriodSec();
+    if (period <= 0) return;
+    const curSec = bpmT.audio.currentTime || 0;
+    const offSec = (Number(bpmT.offsetMs) || 0) / 1000.0;
+    const lookahead = 0.10;
+    const curBeat = Math.floor((curSec - offSec) / period);
+    const nextBeat = curBeat + 1;
+    const nextBeatAudioSec = offSec + nextBeat * period;
+    const deltaSec = nextBeatAudioSec - curSec;
+    if (nextBeat >= 0 && deltaSec >= -0.02 && deltaSec <= lookahead && nextBeat !== bpmT.lastScheduledBeat) {
+      bpmT.lastScheduledBeat = nextBeat;
+      const ctx = bpmT.audioCtx;
+      const when = ctx && ctx.state === "running" ? ctx.currentTime + Math.max(0, deltaSec) : 0;
+      playMetronomeClick((nextBeat % 4) === 0, when);
+    }
+  }
+
+  function tickBpmTesterVisual() {
+    if (!bpmT.open) { bpmT.rafId = null; return; }
+    const seek = $("bpmTSeekBar");
+    const curEl = $("bpmTCurTime");
+    const totEl = $("bpmTTotTime");
+    const dur = isFinite(bpmT.audio.duration) && bpmT.audio.duration > 0 ? bpmT.audio.duration : 0;
+    const cur = isFinite(bpmT.audio.currentTime) ? bpmT.audio.currentTime : 0;
+    if (seek && dur > 0) seek.value = String((cur / dur) * 100);
+    if (curEl) curEl.textContent = formatTesterTime(cur);
+    if (totEl) totEl.textContent = formatTesterTime(dur);
+
+    const orb = $("bpmTBeatOrb");
+    const dots = document.querySelectorAll("#bpmTBeatDots .bpm-t-dot");
+    if (!bpmT.audio.paused && bpmT.bpm && bpmT.bpm > 0) {
+      const period = getBeatPeriodSec();
+      const offSec = (Number(bpmT.offsetMs) || 0) / 1000.0;
+      const beatFloat = (cur - offSec) / period;
+      const beatIdx = Math.floor(beatFloat);
+      const frac = beatFloat - beatIdx;
+      const phase = ((beatIdx % 4) + 4) % 4;
+      const inPulse = frac >= 0 && frac < 0.24;
+      if (orb) {
+        orb.classList.toggle("pulse", inPulse);
+        orb.classList.toggle("accent", inPulse && phase === 0);
+      }
+      dots.forEach((d, i) => {
+        const active = i === phase;
+        d.classList.toggle("active", active);
+        d.classList.toggle("accent", active && i === 0);
+      });
+    } else if (orb) {
+      orb.classList.remove("pulse", "accent");
+    }
+
+    if (!bpmT.audio.paused) {
+      bpmT.rafId = requestAnimationFrame(tickBpmTesterVisual);
+    } else {
+      bpmT.rafId = null;
+    }
+  }
+
+  function startBpmTesterLoops() {
+    if (bpmT.schedTimer === null) bpmT.schedTimer = setInterval(scheduleTesterMetronome, 25);
+    if (bpmT.rafId === null) bpmT.rafId = requestAnimationFrame(tickBpmTesterVisual);
+  }
+
+  function loadSongIntoTester(song, autoPlay = false) {
+    stopBpmTesterEngine(true);
+    if (!song) return;
+    bpmT.songId = song.id;
+    bpmT.bpm = typeof getValidBpm === "function" ? getValidBpm(song) : (Number(song.bpm) > 0 ? Math.round(Number(song.bpm)) : null);
+    bpmT.offsetMs = Math.max(0, Math.round(Number(song.bpmOffsetMs || 0)));
+    bpmT.verified = Boolean(song.bpmVerified);
+    bpmT.taps = [];
+    bpmT.audio.src = song.audioFile;
+    bpmT.audio.load();
+    renderBpmTester();
+    if (autoPlay) {
+      pauseMainAppPlayback();
+      bpmT.audio.play().then(() => {
+        const pb = $("bpmTPlayBtn");
+        if (pb) pb.textContent = "Pauza";
+        startBpmTesterLoops();
+      }).catch(() => {});
+    }
+  }
+
+  function openBpmTester(songId = null) {
+    const song = pickTesterSong(songId);
+    if (!song) { showToast("Žádná skladba nemá audio soubor pro testování BPM.", true); return; }
+    stopPreview();
+    pauseMainAppPlayback();
+    bpmT.open = true;
+    $("bpmTesterSheet").classList.add("open");
+    loadSongIntoTester(song, false);
+  }
+
+  function closeBpmTester() {
+    bpmT.open = false;
+    stopBpmTesterEngine(true);
+    $("bpmTesterSheet").classList.remove("open");
+  }
+
+  function setTesterBpm(val) {
+    if (val === null || val === "" || val === undefined) { bpmT.bpm = null; }
+    else {
+      const n = Math.round(Number(val));
+      if (!Number.isFinite(n) || n <= 0) bpmT.bpm = null;
+      else bpmT.bpm = Math.max(40, Math.min(300, n));
+    }
+    bpmT.lastScheduledBeat = -1;
+    const inp = $("bpmTInput");
+    if (inp && document.activeElement !== inp) inp.value = bpmT.bpm ? String(bpmT.bpm) : "";
+    const orbVal = $("bpmTOrbVal");
+    if (orbVal) orbVal.textContent = bpmT.bpm ? String(bpmT.bpm) : "—";
+  }
+
+  function handleTesterTap() {
+    unlockTesterAudioCtx();
+    triggerHaptic("light");
+    playMetronomeClick(true, 0);
+    const now = performance.now();
+    if (bpmT.taps.length && now - bpmT.taps[bpmT.taps.length - 1] > 2400) bpmT.taps = [];
+    bpmT.taps.push(now);
+    if (bpmT.taps.length > 8) bpmT.taps.shift();
+    if (bpmT.taps.length >= 2) {
+      let sum = 0;
+      for (let i = 1; i < bpmT.taps.length; i++) sum += bpmT.taps[i] - bpmT.taps[i - 1];
+      const avgMs = sum / (bpmT.taps.length - 1);
+      if (avgMs > 180 && avgMs < 1600) {
+        setTesterBpm(Math.round(60000 / avgMs));
+        if (!bpmT.audio.paused) {
+          const period = getBeatPeriodSec();
+          if (period > 0) {
+            const curMs = Math.max(0, Math.round((bpmT.audio.currentTime || 0) * 1000));
+            const pMs = Math.round(period * 1000);
+            bpmT.offsetMs = ((curMs % pMs) + pMs) % pMs;
+            syncTesterOffsetLabel();
+          }
+        }
+      }
+    }
+  }
+
+  function syncTesterOffsetLabel() {
+    const lbl = $("bpmTOffsetVal");
+    if (lbl) lbl.textContent = `${bpmT.offsetMs} ms`;
+  }
+
+  async function saveTesterBpm(goNext = false) {
+    const song = getTesterSong();
+    if (!song) return;
+    if (!bpmT.bpm || bpmT.bpm < 40 || bpmT.bpm > 300) {
+      showToast("Zadej nebo detekuj platné BPM (40–300).", true);
+      return;
+    }
+    const payload = {
+      bpm: Math.round(bpmT.bpm),
+      bpmVerified: true,
+      bpmSource: "tester",
+      bpmOffsetMs: Math.max(0, Math.round(bpmT.offsetMs || 0)),
+      bpmUpdatedAt: Date.now(),
+    };
+    try {
+      const r = await fetch(`/api/songs/${encodeURIComponent(song.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!r.ok) throw new Error("Nepodařilo se uložit BPM");
+      const saved = await r.json();
+      saved._ts = song._ts || Date.now();
+      const idx = state.songs.findIndex((s) => s.id === saved.id);
+      if (idx >= 0) state.songs[idx] = saved;
+      if (typeof rebuildSongIndex === "function") rebuildSongIndex();
+      if (typeof updateAutoTagCoverageBadge === "function") updateAutoTagCoverageBadge();
+      if (typeof renderAllSongLists === "function") renderAllSongLists();
+      if (typeof renderNowPlaying === "function") renderNowPlaying();
+      if (typeof USE_NATIVE_AUDIO !== "undefined" && USE_NATIVE_AUDIO) {
+        try { window.AndroidApp.nativeReloadLibrary(); } catch {}
+      }
+      bpmT.verified = true;
+      triggerHaptic("medium");
+      showToast(`Uloženo: ${saved.bpm} BPM ✓`);
+      if (goNext) {
+        const list = getTesterAudioSongs();
+        const curIdx = list.findIndex((s) => s.id === song.id);
+        const nextUnv = list.find((s, i) => i > curIdx && !s.bpmVerified) || list.find((s) => s.id !== song.id && !s.bpmVerified) || list[(curIdx + 1) % list.length];
+        if (nextUnv && nextUnv.id !== song.id) loadSongIntoTester(nextUnv, !bpmT.audio.paused);
+        else renderBpmTester();
+      } else {
+        renderBpmTester();
+      }
+    } catch (err) {
+      showToast(err.message || "Chyba ukládání BPM", true);
+    }
+  }
+
+  async function redetectTesterSong() {
+    const song = getTesterSong();
+    if (!song) return;
+    const btn = $("bpmTRedetectBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Analyzuji..."; }
+    try {
+      const r = await fetch("/api/bpm/detect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ songId: song.id, save: false }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Analýza selhala");
+      const found = getValidBpm(d);
+      if (found !== null) {
+        setTesterBpm(found);
+        bpmT.offsetMs = Math.max(0, Math.round(Number(d.offsetMs || 0)));
+        syncTesterOffsetLabel();
+        triggerHaptic("light");
+        showToast(`Detekováno ${found} BPM (jistota: ${Math.round((Number(d.confidence) || 0) * 100)}%)`);
+      } else {
+        showToast("BPM se nepodařilo z audia jednoznačně určit.", true);
+      }
+    } catch (err) {
+      showToast(err.message || "Detekce selhala", true);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Detekovat"; }
+    }
+  }
+
+  function renderBpmTester() {
+    const body = $("bpmTesterBody");
+    const foot = $("bpmTesterFooter");
+    const song = getTesterSong();
+    if (!body || !foot || !song) return;
+    const list = getTesterAudioSongs();
+    const curIdx = list.findIndex((s) => s.id === song.id);
+    const badgeCls = bpmT.verified ? "ok" : bpmT.bpm ? "warn" : "";
+    const badgeTxt = bpmT.verified ? "✓ Ověřeno" : bpmT.bpm ? "Neověřeno" : "— BPM";
+    const isPlaying = !bpmT.audio.paused;
+
+    body.innerHTML = `
+      <div class="bpm-t-head">
+        <div class="bpm-t-cover">${coverHtmlSmall(song, 22)}</div>
+        <div class="bpm-t-meta">
+          <div class="bpm-t-title ellipsis">${escapeHtml(song.title || "Bez názvu")}</div>
+          <div class="bpm-t-artist ellipsis">${escapeHtml(song.artist || "Neznámý interpret")} · ${curIdx + 1}/${list.length}</div>
+        </div>
+        <span class="bpm-t-badge ${badgeCls}">${badgeTxt}</span>
+        <div style="display:flex;gap:4px;">
+          <button type="button" class="btn btn-secondary btn-xs" id="bpmTPrevSongBtn">←</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="bpmTNextSongBtn">→</button>
+        </div>
+      </div>
+
+      <div class="bpm-t-stage">
+        <div class="bpm-t-orb" id="bpmTBeatOrb">
+          <div class="bpm-t-orb-val" id="bpmTOrbVal">${bpmT.bpm ? bpmT.bpm : "—"}</div>
+          <div class="bpm-t-orb-lbl">BPM</div>
+        </div>
+        <div class="bpm-t-dots" id="bpmTBeatDots">
+          <span class="bpm-t-dot">1</span>
+          <span class="bpm-t-dot">2</span>
+          <span class="bpm-t-dot">3</span>
+          <span class="bpm-t-dot">4</span>
+        </div>
+      </div>
+
+      <div class="bpm-t-transport">
+        <button type="button" class="btn btn-primary btn-sm" id="bpmTPlayBtn">${isPlaying ? "Pauza" : "Přehrát"}</button>
+        <span class="time-label" id="bpmTCurTime">${formatTesterTime(bpmT.audio.currentTime || 0)}</span>
+        <input type="range" id="bpmTSeekBar" class="seek-scrubber" min="0" max="100" step="0.1" value="0" style="flex:1;" />
+        <span class="time-label" id="bpmTTotTime">${formatTesterTime(bpmT.audio.duration || 0)}</span>
+        <button type="button" class="btn btn-secondary btn-xs" id="bpmTJump30Btn">30%</button>
+      </div>
+
+      <div class="bpm-t-controls-row">
+        <button type="button" class="btn btn-secondary btn-sm" id="bpmTHalfBtn">÷ 2</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="bpmTMinusBtn">−1</button>
+        <input type="number" id="bpmTInput" class="bpm-t-input" min="40" max="300" step="1" value="${bpmT.bpm ? bpmT.bpm : ""}" placeholder="BPM" />
+        <button type="button" class="btn btn-secondary btn-sm" id="bpmTPlusBtn">+1</button>
+        <button type="button" class="btn btn-secondary btn-sm" id="bpmTDoubleBtn">× 2</button>
+      </div>
+
+      <div class="bpm-t-tools-row">
+        <button type="button" class="btn btn-secondary btn-xs" id="bpmTTapBtn">Tap Tempo</button>
+        <button type="button" class="btn btn-secondary btn-xs" id="bpmTRedetectBtn">Detekovat</button>
+        <button type="button" class="btn btn-secondary btn-xs" id="bpmTSyncBeatBtn">Teď je 1. doba</button>
+        <button type="button" class="btn btn-secondary btn-xs" id="bpmTOffMinusBtn">−25ms</button>
+        <span class="bpm-t-offset" id="bpmTOffsetVal">${bpmT.offsetMs} ms</span>
+        <button type="button" class="btn btn-secondary btn-xs" id="bpmTOffPlusBtn">+25ms</button>
+      </div>
+
+      <div class="bpm-t-metro-row">
+        <button type="button" class="lcard-toggle-chip ${bpmT.metronomeOn ? "active" : ""}" id="bpmTMetroToggleBtn">Metronom: ${bpmT.metronomeOn ? "ZAP" : "VYP"}</button>
+        <div style="display:flex;align-items:center;gap:8px;flex:1;max-width:190px;">
+          <span class="fun-section-label" style="margin:0;">Klik</span>
+          <input type="range" id="bpmTMetroVol" min="0" max="1" step="0.05" value="${bpmT.metronomeVol}" style="flex:1;" />
+        </div>
+      </div>
+    `;
+
+    foot.innerHTML = `
+      <button type="button" class="btn btn-secondary btn-sm" id="bpmTCloseBtn">Zavřít</button>
+      <div class="lcard-footer-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="bpmTSaveNextBtn">Další →</button>
+        <button type="button" class="btn btn-primary btn-sm" id="bpmTSaveBtn">Uložit BPM</button>
+      </div>
+    `;
+    on("bpmTCloseBtn", "click", closeBpmTester);
+    on("bpmTSaveBtn", "click", () => saveTesterBpm(false));
+    on("bpmTSaveNextBtn", "click", () => saveTesterBpm(true));
+    if (isPlaying) startBpmTesterLoops();
+  }
+
+  bpmT.audio.addEventListener("ended", () => {
+    stopBpmTesterEngine(false);
+  });
+
+  on("bpmTesterBody", "click", (e) => {
+    if (e.target.closest("#bpmTPlayBtn")) {
+      unlockTesterAudioCtx();
+      if (bpmT.audio.paused) {
+        pauseMainAppPlayback();
+        bpmT.lastScheduledBeat = -1;
+        bpmT.audio.play().then(() => {
+          const pb = $("bpmTPlayBtn");
+          if (pb) pb.textContent = "Pauza";
+          startBpmTesterLoops();
+        }).catch(() => showToast("Nepodařilo se spustit přehrávání.", true));
+      } else {
+        stopBpmTesterEngine(false);
+      }
+      return;
+    }
+    if (e.target.closest("#bpmTJump30Btn")) {
+      if (isFinite(bpmT.audio.duration) && bpmT.audio.duration > 0) {
+        bpmT.audio.currentTime = bpmT.audio.duration * 0.30;
+        bpmT.lastScheduledBeat = -1;
+      }
+      return;
+    }
+    if (e.target.closest("#bpmTHalfBtn")) { triggerHaptic("light"); if (bpmT.bpm) setTesterBpm(Math.round(bpmT.bpm / 2)); return; }
+    if (e.target.closest("#bpmTDoubleBtn")) { triggerHaptic("light"); if (bpmT.bpm) setTesterBpm(Math.round(bpmT.bpm * 2)); return; }
+    if (e.target.closest("#bpmTMinusBtn")) { triggerHaptic("light"); setTesterBpm((bpmT.bpm || 120) - 1); return; }
+    if (e.target.closest("#bpmTPlusBtn")) { triggerHaptic("light"); setTesterBpm((bpmT.bpm || 120) + 1); return; }
+    if (e.target.closest("#bpmTTapBtn")) { handleTesterTap(); return; }
+    if (e.target.closest("#bpmTRedetectBtn")) { redetectTesterSong(); return; }
+    if (e.target.closest("#bpmTSyncBeatBtn")) {
+      triggerHaptic("light");
+      const period = getBeatPeriodSec();
+      if (period > 0) {
+        const curMs = Math.max(0, Math.round((bpmT.audio.currentTime || 0) * 1000));
+        const pMs = Math.round(period * 1000);
+        bpmT.offsetMs = ((curMs % pMs) + pMs) % pMs;
+        bpmT.lastScheduledBeat = -1;
+        syncTesterOffsetLabel();
+        showToast("1. doba zarovnána na aktuální čas");
+      }
+      return;
+    }
+    if (e.target.closest("#bpmTOffMinusBtn")) {
+      const pMs = getBeatPeriodSec() > 0 ? Math.round(getBeatPeriodSec() * 1000) : 1000;
+      bpmT.offsetMs = (bpmT.offsetMs - 25 + pMs) % pMs;
+      bpmT.lastScheduledBeat = -1;
+      syncTesterOffsetLabel();
+      return;
+    }
+    if (e.target.closest("#bpmTOffPlusBtn")) {
+      const pMs = getBeatPeriodSec() > 0 ? Math.round(getBeatPeriodSec() * 1000) : 1000;
+      bpmT.offsetMs = (bpmT.offsetMs + 25) % pMs;
+      bpmT.lastScheduledBeat = -1;
+      syncTesterOffsetLabel();
+      return;
+    }
+    if (e.target.closest("#bpmTMetroToggleBtn")) {
+      unlockTesterAudioCtx();
+      triggerHaptic("light");
+      bpmT.metronomeOn = !bpmT.metronomeOn;
+      const b = $("bpmTMetroToggleBtn");
+      if (b) { b.classList.toggle("active", bpmT.metronomeOn); b.textContent = `Metronom: ${bpmT.metronomeOn ? "ZAP" : "VYP"}`; }
+      return;
+    }
+    if (e.target.closest("#bpmTPrevSongBtn") || e.target.closest("#bpmTNextSongBtn")) {
+      const list = getTesterAudioSongs();
+      if (!list.length) return;
+      const idx = list.findIndex((s) => s.id === bpmT.songId);
+      const dir = e.target.closest("#bpmTNextSongBtn") ? 1 : -1;
+      const next = list[(idx + dir + list.length) % list.length];
+      if (next) loadSongIntoTester(next, !bpmT.audio.paused);
+    }
+  });
+
+  on("bpmTesterBody", "input", (e) => {
+    if (e.target.id === "bpmTSeekBar" && isFinite(bpmT.audio.duration) && bpmT.audio.duration > 0) {
+      bpmT.audio.currentTime = (Number(e.target.value) / 100) * bpmT.audio.duration;
+      bpmT.lastScheduledBeat = -1;
+      return;
+    }
+    if (e.target.id === "bpmTInput") {
+      setTesterBpm(e.target.value);
+      return;
+    }
+    if (e.target.id === "bpmTMetroVol") {
+      bpmT.metronomeVol = Number(e.target.value);
+    }
+  });
+
+  on("bpmTesterBody", "keydown", (e) => {
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") {
+      e.stopPropagation();
+      if (e.key === "Escape") e.target.blur();
+    }
   });
 
   // ===================== WIRING & PUBLIC API =====================
@@ -1063,9 +2467,13 @@
   on("closeLyricCardBtn", "click", closeLyricCard);
   on("lyricCardSheet", "click", (e) => { if (e.target === $("lyricCardSheet")) closeLyricCard(); });
 
+  on("closeBpmTesterBtn", "click", closeBpmTester);
+  on("bpmTesterSheet", "click", (e) => { if (e.target === $("bpmTesterSheet")) closeBpmTester(); });
+
   window.pulseFun = {
     openTournament, closeTournament,
     openQuiz, closeQuiz,
     openLyricCard, closeLyricCard,
+    openBpmTester, closeBpmTester,
   };
 })();
