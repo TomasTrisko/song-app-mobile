@@ -16,10 +16,10 @@ playlists.js
 settings.js
 session.js
 controls.js
-playback-events.js
 pulse-home.js
 pulse-doctor.js
 pulse-mobile.js
 pulse-discovery.js
 pulse-mix.js
 pulse-connect.js
+playback-events.js

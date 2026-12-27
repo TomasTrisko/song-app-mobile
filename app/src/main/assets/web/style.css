@@ -1400,7 +1400,7 @@ body.keyboard-open .sheet-body {
 }
 
 
-/* ===================== v3.0: YT SEARCH, MOODS, SMART PLAYLISTS, EXTENDED STATS, SYNC & CORNER DOWNLOAD ===================== */
+/* ===================== v3.0: YT SEARCH, SMART PLAYLISTS, EXTENDED STATS, SYNC & CORNER DOWNLOAD ===================== */
 .import-mode-tabs { display: flex; gap: 6px; margin-bottom: 6px; }
 .import-tab {
   flex: 1; padding: 8px 10px; border-radius: var(--radius-sm);
@@ -1424,7 +1424,7 @@ body.keyboard-open .sheet-body {
 .yt-result-sub { font-size: 0.7rem; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
 .yt-result-actions { display: flex; gap: 5px; flex-shrink: 0; }
 
-.mood-picker-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.bpm-preset-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .inline-check { display: inline-flex; align-items: center; gap: 7px; font-size: 0.82rem; color: var(--text-secondary); cursor: pointer; }
 .inline-check input[type="checkbox"] {
   -webkit-appearance: none; appearance: none; width: 18px; height: 18px; border-radius: 5px;
@@ -2323,7 +2323,7 @@ body.lightweight .scroll-top-btn { transition: none !important; }
 }
 
 /* ===================== UNIVERSAL SLIDING PILL INDICATOR ===================== */
-.mood-pick-chip {
+.bpm-preset-chip {
   padding: 6px 11px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
@@ -2334,7 +2334,7 @@ body.lightweight .scroll-top-btn { transition: none !important; }
   font-family: inherit;
   cursor: pointer;
 }
-.mood-pick-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text-light); }
+.bpm-preset-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text-light); }
 
 .has-sliding-pill { position: relative; }
 .bottom-nav.has-sliding-pill { position: fixed; }
@@ -2444,9 +2444,9 @@ body.lightweight .sliding-pill { transition: none !important; }
 }
 
 /* BPM předvolby chytrého playlistu */
-.mood-picker-chips.has-sliding-pill .mood-pick-chip { position: relative; z-index: 1; }
-.mood-picker-chips.has-sliding-pill .mood-pick-chip.active { background: transparent; border-color: transparent; }
-.mood-picker-chips.has-sliding-pill > .sliding-pill {
+.bpm-preset-chips.has-sliding-pill .bpm-preset-chip { position: relative; z-index: 1; }
+.bpm-preset-chips.has-sliding-pill .bpm-preset-chip.active { background: transparent; border-color: transparent; }
+.bpm-preset-chips.has-sliding-pill > .sliding-pill {
   background: var(--accent-soft);
   border: 1px solid var(--accent);
   border-radius: 999px;

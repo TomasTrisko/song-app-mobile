@@ -436,7 +436,7 @@ function initSlidingPills() {
   SlidingPill.register($("statsTabs"), { itemSelector: ".chip" });
   SlidingPill.register($("statsChartRange"), { itemSelector: ".chip" });
   SlidingPill.register($("importModeTabs"), { itemSelector: ".import-tab" });
-  SlidingPill.register($("smartPlBpmPresets"), { itemSelector: ".mood-pick-chip" });
+  SlidingPill.register($("smartPlBpmPresets"), { itemSelector: ".bpm-preset-chip" });
   SlidingPill.register($("fsStyleTabs"), { itemSelector: ".fs-style-tab" });
   document.querySelectorAll(".grad-slots-row").forEach((row) => SlidingPill.register(row, { itemSelector: ".grad-slot" }));
 }

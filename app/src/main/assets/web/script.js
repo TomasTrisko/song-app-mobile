@@ -231,9 +231,9 @@ const PATCH_NOTES = [
     date: "Aktuální verze",
     items: [
       "<strong>Vyhledávání na YouTube přímo v Pulse:</strong> V okně Přidat písničku najdeš skladbu podle názvu s náhledy a stáhneš ji na jedno klepnutí bez kopírování odkazů.",
-      "<strong>Nálady, BPM &amp; Chytré playlisty:</strong> Přidávej skladbám nálady/tagy a BPM (včetně hromadného Auto-tagu v Nastavení) a vytvářej chytré playlisty s automatickým filtrováním.",
-      "<strong>Synchronizace PC ↔ Mobil (Wi-Fi i mobilní data):</strong> Obousměrné sloučení skladeb, playlistů, nálad i statistik přes lokální Wi-Fi nebo šifrovaný HTTPS tunel pro mobilní data.",
-      "<strong>Rozšířené statistiky &amp; Pulse Wrapped:</strong> Graf denní a hodinové aktivity (7 / 30 dní), denní série (streak), Top interpreti, poslech podle nálad a sdílitelná karta Pulse Wrapped.",
+      "<strong>BPM a chytré playlisty:</strong> Přidávej skladbám BPM (včetně hromadného Auto-tagu v Nastavení) a vytvářej chytré playlisty s automatickým filtrováním.",
+      "<strong>Synchronizace PC ↔ Mobil (Wi-Fi i mobilní data):</strong> Obousměrné sloučení skladeb, playlistů a statistik přes lokální Wi-Fi nebo šifrovaný HTTPS tunel pro mobilní data.",
+      "<strong>Rozšířené statistiky &amp; Pulse Wrapped:</strong> Graf denní a hodinové aktivity (7 / 30 dní), denní série (streak), Top interpreti a sdílitelná karta Pulse Wrapped.",
       "<strong>Stahování playlistů i při vypnuté obrazovce / sleep:</strong> Nativní Android Foreground Service s průběhem v notifikacích a plovoucím indikátorem v rohu aplikace — okno stahování můžeš kdykoliv zavřít a volně používat appku.",
     ],
   },

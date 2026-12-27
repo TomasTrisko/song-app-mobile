@@ -506,7 +506,6 @@ class LocalAppServer(private val appContext: Context) {
                 .put("artist", body.optString("artist", "").trim())
                 .put("album", body.optString("album", "").trim())
                 .put("lyrics", body.optString("lyrics", ""))
-                .put("moods", cleanStringJsonArray(body.optJSONArray("moods")))
                 .put("favorite", body.optBoolean("favorite", false))
                 .put("bpm", if (bpmVal != null) bpmVal else JSONObject.NULL)
                 .put("bpmVerified", if (body.has("bpmVerified")) body.optBoolean("bpmVerified", false) else (bpmVal != null))
@@ -603,7 +602,6 @@ class LocalAppServer(private val appContext: Context) {
                             if (body.has("artist")) { s.put("artist", body.optString("artist").trim()); metaChanged = true }
                             if (body.has("album")) { s.put("album", body.optString("album").trim()); metaChanged = true }
                             if (body.has("lyrics")) { s.put("lyrics", body.optString("lyrics")); metaChanged = true }
-                            if (body.has("moods")) s.put("moods", cleanStringJsonArray(body.optJSONArray("moods")))
                             if (body.has("favorite")) { s.put("favorite", body.optBoolean("favorite", false)); metaChanged = true }
                             if (body.has("bpm")) {
                                 val bpmVal = parseBpmOrNull(body, "bpm")
@@ -3224,17 +3222,6 @@ class LocalAppServer(private val appContext: Context) {
                 remaining -= skipped
             }
         }
-    }
-
-    private fun cleanStringJsonArray(arr: JSONArray?): JSONArray {
-        val out = JSONArray()
-        if (arr == null) return out
-        val seen = HashSet<String>()
-        for (i in 0 until arr.length()) {
-            val v = arr.optString(i, "").trim()
-            if (v.isNotEmpty() && seen.add(v.lowercase())) out.put(v)
-        }
-        return out
     }
 
     // ===================== NATIVE YOUTUBE SEARCH =====================
