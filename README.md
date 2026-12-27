@@ -2,30 +2,26 @@
 
 Samostatná Android aplikace **Pulse** (`com.tomas.songapp`) s **vestavěným lokálním HTTP serverem v Kotlinu**, **přehráváním i při zamčeném displeji** (`MusicForegroundService` + WakeLock + MediaSession), **stahováním skladeb a celých playlistů na pozadí** (`DownloadForegroundService` + nativní `yt-dlp` & `ffmpeg`), **synchronizací PC ↔ Mobil** a **100 % offline přehráváním**.
 
-Po nainstalování `.apk` není potřeba PC ani žádný externí server — všechny skladby, čtvercové covery `1:1`, synchronizované lyrics, BPM, statistiky poslechu, playlisty i nastavení zůstávají uložené přímo v telefonu. Aktualizace přes stejné `applicationId` (`com.tomas.songapp`) a podpisový klíč (`app/songapp-signing.jks`) probíhá jako **bezproblémový update bez ztráty jakýchkoliv dat**.
+## Sestavení a aktualizace
 
----
+Do samostatného repozitáře vlož pouze obsah song-app-mobile včetně .github. Zkontroluj i historii repozitáře. Původní verze obsahovala hesla i podpisový soubor. Při dřívějším zveřejnění považuj klíč za potenciálně kompromitovaný.
 
-## Jak sestavit `SongApp-Mobile.apk` přes GitHub Actions (zdarma, bez SDK na PC)
+V Settings → Secrets and variables → Actions nastav PULSE_KEY_B64 (Base64 původního JKS), PULSE_STORE_PASSWORD a PULSE_KEY_PASSWORD. Lokální sestavení používá soubory z ../../Pulse-private. Složka se nikdy nenahrává. Debug sestavení používá samostatné ID.
 
-1. Na [GitHub.com](https://github.com/new) vytvoř repozitář (např. `song-app-mobile`).
-2. Nahraj obsah složky `song-app-mobile` (při dalších aktualizacích stačí aktualizovat složku `app/`).
-3. V záložce **Actions** se automaticky spustí workflow **Build Android APK** (cca 2–3 minuty).
-4. V sekci **Releases** stáhni **`SongApp-Mobile.apk`** přímo do mobilu a nainstaluj.
+V Actions ručně spusť Build Android APK pouze z důvěryhodné větve. Workflow vydá APK do Releases. Zachovej původní repozitář a číslování workflow. Pro aktualizaci potřebuješ vyšší versionCode a stejný podpis. Zkontroluj SHA256SUMS. Play Protect může vyžádat kontrolu i u podepsaného APK.
 
 ### Automatické aktualizace v aplikaci
-- Všechny buildy jsou podepsané stejným klíčem (`app/songapp-signing.jks`), takže instalace nové verze **zachová všechny stažené písničky, playlisty, statistiky i nastavení** (zálohované v `settings.json` i nativních Android `SharedPreferences`).
 - V aplikaci stačí otevřít **Nastavení → Zkontrolovat aktualizace** *(u privátního repozitáře zadej jednou GitHub Token v Nastavení GitHub zdroje)*.
 
 ---
 
 ## Hlavní funkce
 
-### Přehrávání, Fronta, 8D Audio a Vinyl režim
+### Přehrávání, Fronta a Vinyl režim
 - **Stabilní přehrávání na pozadí i při zamčeném displeji** – `MusicForegroundService` drží MediaSession notifikaci s coverem, posuvníkem a tlačítky na zamykací obrazovce, plynule přechází na další skladbu po dohrání a automaticky pozastaví při odpojení Bluetooth/drátových sluchátek.
 - **Fronta přehrávání** – vysouvací panel *Fronta* z Now Playing i karty FX s aktuálně hrající skladbou, ruční frontou *„Přehrát jako další“* (přesun šipkami, odebrání) i deterministickým náhledem následujících skladeb a tlačítkem přemíchání.
 - **100 % Shuffle Bag + 80 % ochrana přes přelom cyklu** – každá skladba zazní přesně jednou před novým zamícháním, s obousměrnou historií Zpět / Další a ukládáním stavu.
-- **Vinyl Pitch (`-12` až `+12 st`), Reverb (`0–100 %`) a 8D Audio** – real-time Web Audio efekty (fungují i na pozadí se zamčeným displejem); 8D Audio plynule otáčí zvuk kolem hlavy ve sluchátkách (`StereoPannerNode` + LFO) a při vypnutých efektech se DSP řetězec kompletně přemosťuje pro šetření baterie.
+- **Vinyl Pitch (`-12` až `+12 st`) & Reverb (`0–100 %`)** – real-time Web Audio efekty (fungují i na pozadí se zamčeným displejem); při vypnutých efektech se DSP řetězec kompletně přemosťuje pro šetření baterie.
 - **Vinyl režim (točící se gramofon)** – jedním klepnutím v Now Playing přepneš obal na realistickou točící se gramofonovou desku s animovaným raménkem (rychlost otáčení se přizpůsobuje Pitchi).
 - **4 styly ve Fullscreen módu** – **Lyrics** (klasický text), **Vinyl** (velký gramofon + živý řádek), **Plakát** (filmový obal se září a metadaty) a **Zen** (čistý minimalistický focus), s udržením rozsvíceného displeje (`FLAG_KEEP_SCREEN_ON`).
 
@@ -55,14 +51,13 @@ Po nainstalování `.apk` není potřeba PC ani žádný externí server — vš
 
 ```text
 song-app-mobile/
-├── .github/workflows/build-apk.yml          # Automatický CI build podepsaného APK + GitHub Release
+├── .github/workflows/build-apk.yml          # Ručně spuštěný CI build podepsaného APK + GitHub Release
 ├── build.gradle.kts                         # Kořenová Gradle konfigurace
 ├── settings.gradle.kts                      # Nastavení modulu app
 ├── gradle.properties                        # Gradle & AndroidX parametry
 ├── README.md                                # Dokumentace projektu
 └── app/
     ├── build.gradle.kts                     # Závislosti (AndroidX, youtubedl-android + ffmpeg)
-    ├── songapp-signing.jks                  # Podpisový klíč pro zachování dat při aktualizacích
     └── src/main/
         ├── AndroidManifest.xml              # Oprávnění, Foreground Services, FileProvider
         ├── java/com/tomas/songapp/
@@ -73,8 +68,16 @@ song-app-mobile/
         ├── assets/web/
         │   ├── index.html                   # Mobilní Pulse UI (Now Playing, Vinyl, Fullscreen styly, menu, nastavení)
         │   ├── style.css                    # Color-Dynamic-Dark, AMOLED, Vinyl gramofon, Fun sheets
-        │   ├── script.js                    # Přehrávač, fronta, 8D/Reverb/Pitch, lyrics, sync, statistiky, gesta
+        │   ├── modules.txt                  # Pořadí částí přehrávače pro /script.js
         │   ├── fun.js                       # Turnaj písniček (1v1), Hudební kvíz, generátor PNG karet z lyrics
         │   └── icon.svg                     # Pulse vektorová ikona
         └── res/                             # Launcher & notifikační ikony, téma a FileProvider cesty
 ```
+
+## Interpret, rádio a Pulse Connect
+
+Klikni na interpreta u skladby. Připnutí skladby nebo playlistu najdeš na PC pod pravým tlačítkem a na mobilu dlouhým podržením. Připnuté položky mají ikonu a zůstávají na zařízení. Hromadně lze změnit interpreta a album přes Přehled.
+
+Pulse Radio přidá do fronty až 15 skladeb podle nálad, blízkosti BPM, interpreta a alba. Přehled → Přechody zapíná automatické prolínání a hledání ticha. Výchozí stav je vypnuto. Funkce vyžaduje otevřený přehrávač v popředí, běžnou rychlost a podporovaný formát.
+
+Pro Pulse Connect aktualizuj obě zařízení, zapni Sync na PC, na mobilu ulož adresu a PIN pomocí náhledu synchronizace. V Přehledu na PC povol Pulse Connect a na telefonu otevři stejnou položku. Používej jen v důvěryhodné síti. Pro přenos pozice musí být stejná skladba v obou knihovnách. Audio se nepřenáší.

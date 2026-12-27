@@ -7,6 +7,11 @@ val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNu
 val appVersionName = (project.findProperty("versionName") as String?)?.ifBlank { "1.0.$appVersionCode" } ?: "1.0.$appVersionCode"
 val githubRepo = ((project.findProperty("githubRepo") as String?) ?: "").replace("\"", "")
 
+val privateDir = rootProject.file("../../Pulse-private")
+val signingValues = java.util.Properties().apply {
+ val source = privateDir.resolve("signing.properties")
+ if (source.isFile) source.inputStream().use { load(it) }
+}
 android {
     namespace = "com.tomas.songapp"
     compileSdk = 34
@@ -31,10 +36,10 @@ android {
 
     signingConfigs {
         create("songapp") {
-            storeFile = file("songapp-signing.jks")
-            storePassword = "songapp123"
+            storeFile = System.getenv("PULSE_KEY_FILE")?.let { file(it) } ?: privateDir.resolve("songapp-signing.jks")
+            storePassword = System.getenv("PULSE_STORE_PASSWORD") ?: signingValues.getProperty("storePassword")
             keyAlias = "songapp"
-            keyPassword = "songapp123"
+            keyPassword = System.getenv("PULSE_KEY_PASSWORD") ?: signingValues.getProperty("keyPassword")
         }
     }
 
@@ -49,7 +54,7 @@ android {
         }
         debug {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("songapp")
+            applicationIdSuffix = ".debug"
         }
     }
 

@@ -1,0 +1,1 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android" android:minWidth="200dp" android:minHeight="48dp" android:initialLayout="@layout/pulse_widget" android:resizeMode="horizontal" android:updatePeriodMillis="0" android:widgetCategory="home_screen"/>

@@ -177,6 +177,8 @@ class MainActivity : AppCompatActivity() {
         }
         val port = server.port
 
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        audioManager.registerAudioDeviceCallback(pulseDevices, android.os.Handler(mainLooper))
         webView = BackgroundWebView(this).apply {
             layoutParams = ViewGroup.MarginLayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -188,7 +190,7 @@ class MainActivity : AppCompatActivity() {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
-                allowFileAccess = true
+                allowFileAccess = false
                 allowContentAccess = true
                 mediaPlaybackRequiresUserGesture = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
@@ -198,6 +200,10 @@ class MainActivity : AppCompatActivity() {
             }
             addJavascriptInterface(AndroidBridge(), "AndroidApp")
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest): Boolean {
+                    val uri = request.url
+                    return uri.scheme != "http" || uri.host != "127.0.0.1" || uri.port != port
+                }
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     webReady = true
@@ -381,7 +387,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val pulseDevices = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out android.media.AudioDeviceInfo>) {
+            if (webReady && addedDevices.any { it.isSink && it.type == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }) {
+                webView.evaluateJavascript("window.pulseBluetooth?.()", null)
+            }
+        }
+    }
+
     override fun onDestroy() {
+        (getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager).unregisterAudioDeviceCallback(pulseDevices)
         mainHandler.removeCallbacks(sleepWebViewRunnable)
         if (::webView.isInitialized) webView.keepAliveForAudio = false
         MusicForegroundService.onMediaAction = null
@@ -432,6 +447,20 @@ class MainActivity : AppCompatActivity() {
     private fun launchApkInstaller(): Boolean {
         val apkFile = File(File(cacheDir, "updates"), "SongApp-Update.apk")
         if (!apkFile.exists() || apkFile.length() == 0L) return false
+        @Suppress("DEPRECATION")
+        val verified = runCatching {
+            val flags = android.content.pm.PackageManager.GET_SIGNATURES
+            val installed = packageManager.getPackageInfo(packageName, flags)
+            val update = packageManager.getPackageArchiveInfo(apkFile.absolutePath, flags)
+            update != null && update.packageName == packageName &&
+                update.versionCode > installed.versionCode &&
+                !installed.signatures.isNullOrEmpty() &&
+                installed.signatures?.toSet() == update.signatures?.toSet()
+        }.getOrDefault(false)
+        if (!verified) {
+            android.widget.Toast.makeText(this, "Nelze ověřit podpis nebo verzi aktualizace.", android.widget.Toast.LENGTH_LONG).show()
+            return false
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
             pendingInstallAfterPermission = true
@@ -458,6 +487,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class AndroidBridge {
+        @JavascriptInterface
+        fun wifiCharging(): Boolean {
+            val network = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            val battery = getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager
+            return battery.isCharging && network.getNetworkCapabilities(network.activeNetwork)
+                ?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
         @JavascriptInterface
         fun isNative(): Boolean = true
 

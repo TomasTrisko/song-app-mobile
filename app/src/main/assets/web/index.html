@@ -7,6 +7,7 @@
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <title>Pulse</title>
   <link rel="stylesheet" href="/style.css" />
+<link rel="stylesheet" href="pulse.css">
 </head>
 <body>
   <!-- LAUNCH SPLASH ANIMATION -->
@@ -82,6 +83,7 @@
         <button type="button" class="chip active" data-lib-mode="all">Vše</button>
         <button type="button" class="chip" data-lib-mode="top">Nejhranější</button>
         <button type="button" class="chip" data-lib-mode="recent">Nedávno hrané</button>
+        <button type="button" class="chip" data-lib-mode="instrumental">S instrumentálem</button>
       </div>
 
       <div class="offline-banner" id="offlineBanner" style="display:none;">
@@ -834,7 +836,7 @@
       <div class="chip-row" id="searchFilterChips">
         <button type="button" class="chip active" data-filter="all">Vše</button>
         <button type="button" class="chip" data-filter="lyrics">S lyrics</button>
-        <button type="button" class="chip" data-filter="audio">S audiem</button>
+        <button type="button" class="chip" data-filter="instrumental">S instrumentálem</button>
       </div>
       <div class="scroll-content">
         <div id="searchResults"></div>
@@ -954,6 +956,10 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
             <span id="abLoopBtnText">A–B</span>
           </button>
+          <button type="button" class="quick-pill" id="npInstrumentalBtn" style="display:none;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line></svg>
+            <span id="npInstrumentalLabel">Karaoke</span>
+          </button>
           <button type="button" class="quick-pill" id="openFsLyricsBtn">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
             <span>Lyrics</span>
@@ -977,6 +983,10 @@
           <button type="button" class="btn btn-secondary btn-xs" id="syncLyricsBtn">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
             <span id="syncLyricsBtnText">Sync</span>
+          </button>
+          <button type="button" class="btn btn-secondary btn-xs" id="lyricsInstrumentalBtn" style="display:none;">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line></svg>
+            <span>Karaoke</span>
           </button>
           <button type="button" class="btn btn-secondary btn-xs" id="openLyricCardBtn" title="Vytvořit PNG kartu s citátem z lyrics">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"></rect><path d="M7 9h6"></path><path d="M7 13h10"></path><path d="M7 17h4"></path></svg>
@@ -1111,6 +1121,10 @@
           <button type="button" class="fs-dock-btn" id="fsColorsBtn" title="Barvy gradientu z cover artu">
             <span class="fs-color-dot" id="fsColorDot"></span>
             <span>Barvy</span>
+          </button>
+          <button type="button" class="fs-dock-btn" id="fsInstrumentalBtn" title="Přepnout Originál / Instrumentál (Karaoke)" style="display:none;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+            <span id="fsInstrumentalLabel">Karaoke</span>
           </button>
           <button type="button" class="fs-dock-btn" id="fsTranslateBtn" title="Přeložit / skrýt překlad">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
@@ -1709,6 +1723,15 @@
             <span id="audioFileLabel" class="ellipsis">Vybrat audio soubor</span>
             <input type="file" id="audioInput" accept="audio/*" hidden />
           </label>
+        </div>
+
+        <div class="instrumental-picker-row" id="instrumentalPickerRow">
+          <label class="file-btn" style="flex:1; min-width:0;">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+            <span id="instrumentalFileLabel" class="ellipsis">Importovat instrumentál (Karaoke)</span>
+            <input type="file" id="instrumentalInput" accept="audio/*" hidden />
+          </label>
+          <button type="button" class="btn btn-secondary btn-xs" id="clearInstrumentalBtn" style="display:none;">Odebrat</button>
         </div>
 
         <div class="cover-picker-row">

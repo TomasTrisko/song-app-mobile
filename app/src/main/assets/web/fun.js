@@ -166,8 +166,18 @@
     renderTournament();
   }
 
+  function syncFunSlidingPills(root, keyPrefix, tabsKey = "") {
+    if (!root || !window.SlidingPill) return;
+    const ltabs = root.querySelector(".lcard-tabs");
+    if (ltabs) window.SlidingPill.register(ltabs, { itemSelector: ".lcard-tab-btn", persistKey: tabsKey || `${keyPrefix}-tabs` });
+    root.querySelectorAll(".fun-pill-group").forEach((grp, idx) => {
+      window.SlidingPill.register(grp, { itemSelector: ".fun-pill", persistKey: `${keyPrefix}-grp-${idx}` });
+    });
+  }
+
   function closeTournament() {
     stopPreview();
+    window.SlidingPill?.clearSavedKey("tourn-");
     $("tournamentSheet").classList.remove("open");
   }
 
@@ -370,6 +380,7 @@
       });
       on("tournSelectAllBtn", "click", () => { pool.forEach((s) => tourn.customSelected.add(s.id)); renderTournament(); });
       on("tournSelectNoneBtn", "click", () => { tourn.customSelected.clear(); renderTournament(); });
+      syncFunSlidingPills(body, "tourn-setup");
       return;
     }
 
@@ -518,6 +529,7 @@
 
   function closeQuiz() {
     stopPreview();
+    window.SlidingPill?.clearSavedKey("quiz-");
     $("quizSheet").classList.remove("open");
   }
 
@@ -647,6 +659,7 @@
       `;
       on("quizCancelBtn", "click", closeQuiz);
       on("quizStartBtn", "click", startQuiz);
+      syncFunSlidingPills(body, "quiz-setup");
       return;
     }
 
@@ -968,6 +981,7 @@
   }
 
   function closeLyricCard() {
+    window.SlidingPill?.clearSavedKey("lcard-");
     $("lyricCardSheet").classList.remove("open");
   }
 
@@ -1789,6 +1803,7 @@
     on("lcardCancelBtn", "click", closeLyricCard);
     on("lcardShareBtn", "click", shareLyricCardPng);
     on("lcardDownloadBtn", "click", saveLyricCardPng);
+    syncFunSlidingPills(body, `lcard-${lcard.tab}`, "lcard-tabs");
     drawLyricCardCanvas();
   }
 

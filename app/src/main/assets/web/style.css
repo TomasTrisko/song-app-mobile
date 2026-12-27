@@ -2301,3 +2301,196 @@ body:not(.lightweight) .fs-lyrics-overlay.fs-style-anim[data-fs-style="zen"] .fs
 .scroll-top-btn.visible { opacity: 1; visibility: visible; pointer-events: auto; transform: translateY(0) scale(1); }
 .scroll-top-btn:active { transform: scale(0.92); }
 body.lightweight .scroll-top-btn { transition: none !important; }
+
+/* Instrumental / Karaoke Mode */
+.instrumental-picker-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.instrumental-picker-row.inst-highlight .file-btn {
+  border-color: var(--accent-hover);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+#npInstrumentalBtn.active,
+#lyricsInstrumentalBtn.active,
+#fsInstrumentalBtn.active {
+  background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.36), rgba(var(--accent2-rgb), 0.3));
+  border-color: rgba(var(--accent-rgb), 0.72);
+  color: #fff;
+  box-shadow: 0 0 14px rgba(var(--accent-rgb), 0.35);
+}
+.tiny-badge.inst-badge {
+  background: rgba(var(--accent2-rgb), 0.16);
+  color: var(--accent2-text);
+  border: 1px solid rgba(var(--accent2-rgb), 0.36);
+}
+
+/* ===================== UNIVERSAL SLIDING PILL INDICATOR ===================== */
+.mood-pick-chip {
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+}
+.mood-pick-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text-light); }
+
+.has-sliding-pill { position: relative; }
+.bottom-nav.has-sliding-pill { position: fixed; }
+
+.sliding-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: 999px;
+  box-sizing: border-box;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, width, height;
+  transition: none;
+}
+
+.sliding-pill.sp-ready {
+  transition:
+    transform 260ms cubic-bezier(0.25, 1, 0.5, 1),
+    width 260ms cubic-bezier(0.25, 1, 0.5, 1),
+    height 260ms cubic-bezier(0.25, 1, 0.5, 1),
+    opacity 160ms ease;
+}
+
+.sliding-pill.sp-no-anim,
+body.lightweight .sliding-pill { transition: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sliding-pill { transition: none !important; }
+}
+
+/* Chip řady (Knihovna, Hledání, Statistiky) */
+.chip-row.has-sliding-pill .chip { position: relative; z-index: 1; }
+.chip-row.has-sliding-pill .chip.active { background: transparent; border-color: transparent; }
+.chip-row.has-sliding-pill > .sliding-pill {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border-radius: 999px;
+}
+
+/* Spodní navigace */
+.bottom-nav.has-sliding-pill .nav-tab { position: relative; z-index: 1; }
+.bottom-nav.has-sliding-pill .nav-tab.active::before { display: none; }
+.bottom-nav.has-sliding-pill > .sliding-pill {
+  background: transparent;
+  border-radius: 0;
+}
+.bottom-nav.has-sliding-pill > .sliding-pill::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 34px;
+  height: 2.5px;
+  border-radius: 0 0 4px 4px;
+  background: linear-gradient(90deg, var(--accent), var(--accent2));
+  box-shadow: 0 2px 10px rgba(var(--accent-rgb), 0.55);
+}
+.bottom-nav.has-sliding-pill > .sliding-pill::after {
+  content: "";
+  position: absolute;
+  inset: 6px 14px;
+  border-radius: 14px;
+  background: rgba(var(--accent-rgb), 0.13);
+  border: 1px solid rgba(var(--accent-rgb), 0.22);
+}
+
+/* Now Playing záložky */
+.np-tabs.has-sliding-pill button { position: relative; z-index: 1; }
+.np-tabs.has-sliding-pill button.active { background: transparent; box-shadow: none; }
+.np-tabs.has-sliding-pill > .sliding-pill {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border-radius: 10px;
+  box-shadow: 0 3px 14px rgba(var(--accent-rgb), 0.38);
+}
+
+/* Přepínač překladu: Obojí / Překlad / Originál */
+.translate-modes.has-sliding-pill button { position: relative; z-index: 1; transition: color 0.16s ease; }
+.translate-modes.has-sliding-pill button.active { background: transparent; }
+.translate-modes.has-sliding-pill > .sliding-pill {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border-radius: 7px;
+}
+
+/* Kategorie Nastavení */
+.settings-cat-tabs.has-sliding-pill .settings-cat-btn { position: relative; z-index: 1; }
+.settings-cat-tabs.has-sliding-pill .settings-cat-btn.active { background: transparent; border-color: transparent; }
+.settings-cat-tabs.has-sliding-pill > .sliding-pill {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border-radius: 999px;
+}
+
+/* Lightweight profily & časovač vypnutí */
+.lw-preset-chips.has-sliding-pill .lw-preset-chip,
+.sleep-timer-chips.has-sliding-pill .lw-preset-chip { position: relative; z-index: 1; }
+.lw-preset-chips.has-sliding-pill .lw-preset-chip.active,
+.sleep-timer-chips.has-sliding-pill .lw-preset-chip.active { background: transparent; border-color: transparent; }
+.lw-preset-chips.has-sliding-pill > .sliding-pill,
+.sleep-timer-chips.has-sliding-pill > .sliding-pill {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+}
+
+/* BPM předvolby chytrého playlistu */
+.mood-picker-chips.has-sliding-pill .mood-pick-chip { position: relative; z-index: 1; }
+.mood-picker-chips.has-sliding-pill .mood-pick-chip.active { background: transparent; border-color: transparent; }
+.mood-picker-chips.has-sliding-pill > .sliding-pill {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+}
+
+/* Import taby */
+.import-mode-tabs.has-sliding-pill .import-tab { position: relative; z-index: 1; }
+.import-mode-tabs.has-sliding-pill .import-tab.active { background: transparent; border-color: transparent; }
+.import-mode-tabs.has-sliding-pill > .sliding-pill {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+}
+
+/* Fullscreen dock styly */
+.fs-style-tabs.has-sliding-pill .fs-style-tab { position: relative; z-index: 1; }
+.fs-style-tabs.has-sliding-pill .fs-style-tab.active { background: transparent; border-color: transparent; box-shadow: none; }
+.fs-style-tabs.has-sliding-pill > .sliding-pill {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border-radius: 11px;
+  box-shadow: 0 4px 12px rgba(var(--accent-rgb), 0.35);
+}
+
+/* Přepínač slotů barev gradientu */
+.grad-slots-row.has-sliding-pill .grad-slot { position: relative; z-index: 1; }
+.grad-slots-row.has-sliding-pill .grad-slot.active { background: transparent; border-color: transparent; }
+.grad-slots-row.has-sliding-pill > .sliding-pill {
+  background: var(--accent-soft);
+  border: 1.5px solid var(--accent);
+  border-radius: 10px;
+}
+
+/* Karta s citátem (fun.js) */
+.lcard-tabs.has-sliding-pill .lcard-tab-btn { position: relative; z-index: 1; }
+.lcard-tabs.has-sliding-pill .lcard-tab-btn.active { background: transparent; }
+.lcard-tabs.has-sliding-pill > .sliding-pill {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border-radius: 9px;
+}
+
+/* Fun pilulky (Turnaj, Kvíz, Karta) */
+.fun-pill-group.has-sliding-pill .fun-pill { position: relative; z-index: 1; }
+.fun-pill-group.has-sliding-pill .fun-pill.active { background: transparent; border-color: transparent; }
+.fun-pill-group.has-sliding-pill > .sliding-pill {
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border-radius: 999px;
+}

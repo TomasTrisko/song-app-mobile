@@ -1,8 +1,6 @@
 name: Build Android APK
 
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
@@ -28,7 +26,16 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Signed APK
+        env:
+          PULSE_KEY_B64: ${{ secrets.PULSE_KEY_B64 }}
+          PULSE_STORE_PASSWORD: ${{ secrets.PULSE_STORE_PASSWORD }}
+          PULSE_KEY_PASSWORD: ${{ secrets.PULSE_KEY_PASSWORD }}
         run: |
+          umask 077
+          export PULSE_KEY_FILE="$RUNNER_TEMP/songapp-signing.jks"
+          printf "%s" "$PULSE_KEY_B64" | base64 --decode > "$PULSE_KEY_FILE"
+          test -s "$PULSE_KEY_FILE"
+          unset PULSE_KEY_B64
           gradle assembleRelease --no-daemon --stacktrace \
             -PversionCode=${{ github.run_number }} \
             -PversionName=1.0.${{ github.run_number }} \
@@ -45,7 +52,7 @@ jobs:
             "repo": "${{ github.repository }}"
           }
           EOF
-          ls -lh dist/
+          (cd dist && sha256sum SongApp-Mobile.apk > SHA256SUMS)
 
       - name: Upload SongApp-Mobile.apk Artifact
         uses: actions/upload-artifact@v4
@@ -63,3 +70,4 @@ jobs:
           files: |
             dist/SongApp-Mobile.apk
             dist/version.json
+            dist/SHA256SUMS

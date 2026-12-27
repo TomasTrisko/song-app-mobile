@@ -372,11 +372,18 @@ class LocalAppServer(private val appContext: Context) {
         val m = req.method
         val p = req.path
 
+        val origin = req.headers["origin"]
+        if (origin != null && origin != "http://127.0.0.1:$port") {
+            sendError(out, 403, "Nepovolený původ"); return
+        }
+        if (p.startsWith("/data/_trash/") || p.startsWith("/data/_backups/")) {
+            sendError(out, 403, "Soukromá data"); return
+        }
         // Static web assets
         if (m == "GET" && (p == "/" || p == "/index.html")) {
             sendAsset(out, req, "web/index.html", "text/html; charset=utf-8"); return
         }
-        if (m == "GET" && p in setOf("/style.css", "/script.js", "/fun.js", "/icon.svg")) {
+        if (m == "GET" && p in setOf("/pulse.css", "/style.css", "/script.js", "/fun.js", "/icon.svg")) {
             val name = p.removePrefix("/")
             sendAsset(out, req, "web/$name", mimeFor(name)); return
         }
@@ -508,6 +515,8 @@ class LocalAppServer(private val appContext: Context) {
                 .put("bpmUpdatedAt", if (body.optLong("bpmUpdatedAt", 0L) > 0L) body.optLong("bpmUpdatedAt") else if (bpmVal != null) nowMs else 0L)
                 .put("audioFile", audioUrl)
                 .put("coverFile", coverUrl)
+                .put("instrumentalFile", JSONObject.NULL)
+                .put("instrumentalUpdatedAt", 0L)
                 .put("metaUpdatedAt", nowMs)
                 .put("coverUpdatedAt", if (coverUrl != JSONObject.NULL) nowMs else 0L)
                 .put("createdAt", nowMs)
@@ -521,6 +530,62 @@ class LocalAppServer(private val appContext: Context) {
             sendJson(out, 201, song.toString()); return
         }
 
+        if (m == "GET" && p == "/api/snapshots") {
+            val names = File(dataDir, "_backups").listFiles()?.filter { it.isDirectory &&
+                it.name.toLongOrNull() != null && File(it,"songs.json").isFile }?.map { it.name }?.sortedDescending().orEmpty()
+            sendJson(out, 200, JSONArray(names).toString()); return
+        }
+        val recovery = Regex("^/api/snapshots/([0-9]{13})$").matchEntire(p)
+        if (m == "POST" && recovery != null && req.headers["x-pulse-recover"] == "metadata") {
+            if (syncState == "running" || plImportState == "running" || autoTagState == "running") {
+                sendError(out, 409, "Probíhá zpracování"); return
+            }
+            synchronized(jsonLock) {
+                val source = File(dataDir, "_backups/" + recovery.groupValues[1])
+                val files = listOf(songsJsonFile,playlistsJsonFile,statsJsonFile)
+                val restored = files.associateWith { File(source,it.name).readText() }
+                JSONArray(restored.getValue(songsJsonFile))
+                JSONArray(restored.getValue(playlistsJsonFile))
+                JSONObject(restored.getValue(statsJsonFile))
+                val undo = File(dataDir, "_backups/" + System.currentTimeMillis())
+                check(undo.mkdirs())
+                files.forEach { it.copyTo(File(undo, it.name)) }
+                try {
+                    files.forEach { it.writeText(restored.getValue(it)) }
+                } catch (error: Exception) {
+                    files.forEach { File(undo,it.name).copyTo(it,overwrite=true) }
+                    throw error
+                } finally { jsonTextCache.clear() }
+            }
+            sendJson(out, 200, "{}"); return
+        }
+        val trash = File(dataDir, "_trash")
+        if (m == "GET" && p == "/api/trash") {
+            val result = JSONArray()
+            trash.listFiles()?.filter { it.isFile && it.extension == "json" }?.sortedByDescending { it.lastModified() }?.forEach {
+                val item = JSONObject(it.readText())
+                result.put(JSONObject().put("id",item.getString("id")).put("title",item.optString("title")))
+            }
+            sendJson(out, 200, result.toString()); return
+        }
+        val restore = Regex("^/api/restore/([a-zA-Z0-9_-]+)$").matchEntire(p)
+        if (m == "POST" && restore != null) {
+            synchronized(jsonLock) {
+                val id = restore.groupValues[1]
+                val record = File(trash, "$id.json")
+                val dest = File(dataDir, id)
+                val songs = readJsonArray(songsJsonFile)
+                if (!record.exists() || dest.exists() || (0 until songs.length()).any { songs.getJSONObject(it).optString("id") == id }) {
+                    sendError(out, 409, "Konflikt při obnově"); return
+                }
+                val src = File(trash, id)
+                val item = JSONObject(record.readText())
+                if (src.exists()) check(src.renameTo(dest))
+                songsJsonFile.writeText(songs.put(item).toString())
+                check(record.renameTo(File(trash, id + System.currentTimeMillis() + ".restored")))
+            }
+            sendJson(out, 200, "{}"); return
+        }
         val songMatch = Regex("^/api/songs/([a-zA-Z0-9_-]+)$").matchEntire(p)
         if (songMatch != null) {
             val id = songMatch.groupValues[1]
@@ -572,6 +637,15 @@ class LocalAppServer(private val appContext: Context) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") != id) remaining.put(s)
                     }
+                    val song = (0 until arr.length()).map { arr.getJSONObject(it) }.firstOrNull { it.optString("id") == id }
+                    val record = File(trash, "$id.json")
+                    if (song == null || record.exists() || id in setOf("_trash","_backups","translations","_staging")) {
+                        sendError(out, 409, "Nelze přesunout do koše"); return
+                    }
+                    trash.mkdirs()
+                    record.writeText(song.toString())
+                    val folder = File(dataDir,id)
+                    if (folder.exists()) check(folder.renameTo(File(trash,id)))
                     songsJsonFile.writeText(remaining.toString(), StandardCharsets.UTF_8)
 
                     val pls = readJsonArray(playlistsJsonFile)
@@ -586,18 +660,18 @@ class LocalAppServer(private val appContext: Context) {
                     }
                     playlistsJsonFile.writeText(pls.toString(), StandardCharsets.UTF_8)
                 }
-                File(dataDir, id).deleteRecursively()
+
                 sendJson(out, 200, """{"deleted":true}"""); return
             }
         }
 
-        val mediaMatch = Regex("^/api/songs/([a-zA-Z0-9_-]+)/(audio|cover)$").matchEntire(p)
+        val mediaMatch = Regex("^/api/songs/([a-zA-Z0-9_-]+)/(audio|cover|instrumental)$").matchEntire(p)
         if (mediaMatch != null) {
             val id = mediaMatch.groupValues[1]
             val kind = mediaMatch.groupValues[2]
             if (m == "POST") {
                 val origName = req.headers["x-filename"] ?: ""
-                val ext = safeExtension(origName, if (kind == "audio") ".mp3" else ".jpg")
+                val ext = safeExtension(origName, if (kind == "cover") ".jpg" else ".mp3")
                 val songDir = File(dataDir, id).apply { mkdirs() }
                 songDir.listFiles()?.filter { it.name.startsWith("$kind.") }?.forEach { it.delete() }
                 var destName = "$kind$ext"
@@ -616,9 +690,18 @@ class LocalAppServer(private val appContext: Context) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") == id) {
                             val nowMs = System.currentTimeMillis()
-                            s.put(if (kind == "audio") "audioFile" else "coverFile", "/data/$id/$destName")
+                            when (kind) {
+                                "audio" -> s.put("audioFile", "/data/$id/$destName")
+                                "instrumental" -> {
+                                    s.put("instrumentalFile", "/data/$id/$destName")
+                                    s.put("instrumentalUpdatedAt", nowMs)
+                                }
+                                else -> {
+                                    s.put("coverFile", "/data/$id/$destName")
+                                    s.put("coverUpdatedAt", nowMs)
+                                }
+                            }
                             s.put("metaUpdatedAt", nowMs)
-                            if (kind == "cover") s.put("coverUpdatedAt", nowMs)
                             target = s
                             break
                         }
@@ -629,8 +712,8 @@ class LocalAppServer(private val appContext: Context) {
                 else sendJson(out, 200, target.toString())
                 return
             }
-            if (m == "DELETE" && kind == "cover") {
-                File(dataDir, id).listFiles()?.filter { it.name.startsWith("cover.") }?.forEach { it.delete() }
+            if (m == "DELETE" && (kind == "cover" || kind == "instrumental")) {
+                File(dataDir, id).listFiles()?.filter { it.name.startsWith("$kind.") }?.forEach { it.delete() }
                 var target: JSONObject? = null
                 synchronized(jsonLock) {
                     val arr = readJsonArray(songsJsonFile)
@@ -638,8 +721,13 @@ class LocalAppServer(private val appContext: Context) {
                         val s = arr.getJSONObject(i)
                         if (s.optString("id") == id) {
                             val nowMs = System.currentTimeMillis()
-                            s.put("coverFile", JSONObject.NULL)
-                            s.put("coverUpdatedAt", nowMs)
+                            if (kind == "cover") {
+                                s.put("coverFile", JSONObject.NULL)
+                                s.put("coverUpdatedAt", nowMs)
+                            } else {
+                                s.put("instrumentalFile", JSONObject.NULL)
+                                s.put("instrumentalUpdatedAt", nowMs)
+                            }
                             s.put("metaUpdatedAt", nowMs)
                             target = s
                             break
@@ -802,7 +890,7 @@ class LocalAppServer(private val appContext: Context) {
                 val s = songsArr.optJSONObject(i) ?: continue
                 val sid = s.optString("id", "").trim()
                 if (sid.isNotEmpty()) validIds.add(sid.lowercase(Locale.ROOT))
-                for (field in listOf("audioFile", "coverFile")) {
+                for (field in listOf("audioFile", "coverFile", "instrumentalFile")) {
                     val u = s.optString(field, "").trim()
                     if (u.isNotEmpty()) {
                         val rel = u.removePrefix("/").removePrefix("data/").replace('\\', '/').trimStart('/').lowercase(Locale.ROOT)
@@ -833,7 +921,7 @@ class LocalAppServer(private val appContext: Context) {
                         continue
                     }
                     val dName = item.name
-                    if (dName.equals("translations", ignoreCase = true)) {
+                    if (dName in listOf("_backups","_trash") || dName.equals("translations", ignoreCase = true)) {
                         item.walkTopDown().filter { it.isFile }.forEach { totalBytes += it.length() }
                         continue
                     }
@@ -1155,6 +1243,28 @@ class LocalAppServer(private val appContext: Context) {
         }
 
         // PC <-> Mobile Bidirectional Merge Sync (Wi-Fi LAN & Mobile Data Tunnel)
+        if (m == "POST" && p == "/api/connect/remote") {
+            try {
+                val body = JSONObject(String(req.body, StandardCharsets.UTF_8))
+                val host = URL(normalizePcSyncUrl(body.getString("url")))
+                val pin = body.getString("pin")
+                require(host.userInfo == null && host.query == null && host.path.isNullOrEmpty())
+                require(host.protocol == "https" || (host.protocol == "http" &&
+                    host.host.matches(Regex("[0-9.]+")) && InetAddress.getByName(host.host).isSiteLocalAddress))
+                require(pin.matches(Regex("[0-9]{6}")))
+                val conn = openSyncConnection("$host/api/sync/connect", "POST", pin, 2500, 4000)
+                try {
+                    conn.doOutput = true
+                    val bytes = body.getJSONObject("command").toString().toByteArray(StandardCharsets.UTF_8)
+                    conn.setFixedLengthStreamingMode(bytes.size)
+                    conn.setRequestProperty("Content-Type","application/json")
+                    conn.outputStream.use { it.write(bytes) }
+                    if (conn.responseCode == 200) sendJson(out,200,conn.inputStream.bufferedReader().use { it.readText() })
+                    else sendError(out, 409, "Zkontroluj PIN a zapnutí Pulse Connect na PC.")
+                } finally { conn.disconnect() }
+            } catch (_: Exception) { sendError(out, 400, "PC není dostupné.") }
+            return
+        }
         if (m == "POST" && p == "/api/sync/discover") {
             sendJson(out, 200, discoverPcServersOnLan().toString())
             return
@@ -3022,7 +3132,14 @@ class LocalAppServer(private val appContext: Context) {
         if (assetPath.startsWith("web/")) {
             try {
                 val bytes = webAssetCache.getOrPut(assetPath) {
-                    appContext.assets.open(assetPath).use { it.readBytes() }
+                    if (assetPath == "web/script.js") {
+                        appContext.assets.open("web/modules.txt").bufferedReader().use { manifest ->
+                            manifest.readLines().filter { it.isNotBlank() }.joinToString("\n") { module ->
+                                require(module.matches(Regex("[a-z-]+[.]js")))
+                                appContext.assets.open("web/$module").bufferedReader().use { it.readText() }
+                            }.toByteArray(StandardCharsets.UTF_8)
+                        }
+                    } else appContext.assets.open(assetPath).use { it.readBytes() }
                 }
                 val etag = "\"web-${BuildConfig.VERSION_CODE}-${assetPath.hashCode()}-${bytes.size}\""
                 if (req.headers["if-none-match"]?.trim() == etag) {
@@ -3451,7 +3568,7 @@ class LocalAppServer(private val appContext: Context) {
         return false to lastReason
     }
 
-    private fun syncUploadFile(urlStr: String, pin: String, srcFile: File): Pair<Boolean, String> {
+    private fun syncUploadFile(urlStr: String, pin: String, srcFile: File, updatedAtMs: Long = 0L): Pair<Boolean, String> {
         if (!srcFile.exists() || !srcFile.isFile) return false to "soubor v mobilu neexistuje"
         val fileLen = srcFile.length()
         if (fileLen <= 0L) return false to "prázdný soubor (0 B)"
@@ -3466,6 +3583,7 @@ class LocalAppServer(private val appContext: Context) {
                         doOutput = true
                         setRequestProperty("Content-Type", "application/octet-stream")
                         setRequestProperty("X-Filename", URLEncoder.encode(srcFile.name, "UTF-8"))
+                        if (updatedAtMs > 0L) setRequestProperty("X-Updated-At", updatedAtMs.toString())
                         setFixedLengthStreamingMode(fileLen)
                     }
                     activeConn = c
@@ -3589,9 +3707,18 @@ class LocalAppServer(private val appContext: Context) {
                     val pcCoverSize = ps.optLong("coverSize", 0L)
                     val pcCoverTs = ps.optLong("coverUpdatedAt", 0L)
                     val mobCoverTs = found.optLong("coverUpdatedAt", 0L)
+                    val mInstRel = found.optString("instrumentalFile", "").trim()
+                    val mInstFile = if (mInstRel.isNotEmpty() && mInstRel != "null") File(appContext.filesDir, mInstRel.removePrefix("/")) else null
+                    val mInstSize = if (mInstFile != null && mInstFile.exists()) mInstFile.length() else 0L
+                    val pcInstSize = ps.optLong("instrumentalSize", 0L)
+                    val pcInstTs = ps.optLong("instrumentalUpdatedAt", 0L)
+                    val mobInstTs = found.optLong("instrumentalUpdatedAt", 0L)
+                    val instNeedsRepair = (pcInstSize > 0L && (mInstSize <= 0L || pcInstTs != mobInstTs)) ||
+                        (mInstSize > 0L && (pcInstSize <= 0L || mobInstTs != pcInstTs))
                     if ((mAudioSize <= 0L && pcAudioSize > 0L) || (pcAudioSize <= 0L && mAudioSize > 0L) ||
                         (mCoverSize <= 0L && pcCoverSize > 0L) || (pcCoverSize <= 0L && mCoverSize > 0L) ||
-                        (pcCoverTs > 0L && mobCoverTs > 0L && pcCoverTs != mobCoverTs)
+                        (pcCoverTs > 0L && mobCoverTs > 0L && pcCoverTs != mobCoverTs) ||
+                        instNeedsRepair
                     ) {
                         fileRepairs++
                     }
@@ -3661,6 +3788,19 @@ class LocalAppServer(private val appContext: Context) {
                     throw IOException("Neplatný PIN synchronizace.")
                 }
 
+                syncCurrentItem = "Zálohuji metadata…"
+                val conflicts = mutableListOf<String>()
+                val backup = File(dataDir, "_backups/" + System.currentTimeMillis())
+                synchronized(jsonLock) {
+                    check(backup.mkdirs())
+                    listOf(songsJsonFile, playlistsJsonFile, statsJsonFile, settingsJsonFile).filter { it.exists() }.forEach {
+                        it.copyTo(File(backup, it.name))
+                    }
+                }
+                if (mode != "pc_to_mobile") {
+                    val snapshot = syncHttpRequest("$pcUrl/api/sync/v2/snapshot", "POST", pin, null, 30000)
+                    if (snapshot.first !in 200..299) throw IOException("Záloha PC selhala. Aktualizuj také Pulse Desktop.")
+                }
                 syncCurrentItem = "Načítám manifest skladeb z PC..."
                 val (mCode, mRaw) = syncHttpRequest("$pcUrl/api/sync/v2/manifest", "GET", pin, null, 120000)
                 if (mCode !in 200..299) {
@@ -3777,10 +3917,27 @@ class LocalAppServer(private val appContext: Context) {
                             }
                         }
 
+                        var instUrl: Any = JSONObject.NULL
+                        val pcInst = ps.optString("instrumentalFile", "").trim()
+                        val pcInstSize = ps.optLong("instrumentalSize", 0L)
+                        if (pcInst.isNotEmpty() && pcInst != "null" && pcInstSize > 0L) {
+                            val fname = pcInst.substringAfterLast('/')
+                            if (fname.isNotEmpty()) {
+                                val encName = encodeUrlPathSegment(fname)
+                                val (iOk, iReason) = syncDownloadFile("$pcUrl/api/sync/v2/file/$sid/$encName", pin, File(songDir, fname), pcInstSize)
+                                if (iOk) {
+                                    instUrl = "/data/$sid/$fname"
+                                } else {
+                                    recordSyncError("↓ $title (instrumentál)", iReason)
+                                }
+                            }
+                        }
+
                         val nowMs = System.currentTimeMillis()
                         val dlBpm = parseBpmOrNull(ps, "bpm")
                         val dlMetaTs = ps.optLong("metaUpdatedAt", 0L).let { if (it > 0L) it else nowMs }
                         val dlCoverTs = if (coverUrl != JSONObject.NULL) ps.optLong("coverUpdatedAt", 0L).let { if (it > 0L) it else nowMs } else 0L
+                        val dlInstTs = if (instUrl != JSONObject.NULL) ps.optLong("instrumentalUpdatedAt", 0L).let { if (it > 0L) it else nowMs } else ps.optLong("instrumentalUpdatedAt", 0L)
                         val newSong = JSONObject()
                             .put("id", sid)
                             .put("title", title)
@@ -3795,8 +3952,10 @@ class LocalAppServer(private val appContext: Context) {
                             .put("bpmUpdatedAt", ps.optLong("bpmUpdatedAt", 0L))
                             .put("metaUpdatedAt", dlMetaTs)
                             .put("coverUpdatedAt", dlCoverTs)
+                            .put("instrumentalUpdatedAt", dlInstTs)
                             .put("audioFile", audioUrl)
                             .put("coverFile", coverUrl)
+                            .put("instrumentalFile", instUrl)
                             .put("createdAt", ps.optLong("createdAt", nowMs))
 
                         mobSongs.put(newSong)
@@ -3851,6 +4010,7 @@ class LocalAppServer(private val appContext: Context) {
                             .put("bpmUpdatedAt", ms.optLong("bpmUpdatedAt", 0L))
                             .put("metaUpdatedAt", ms.optLong("metaUpdatedAt", 0L))
                             .put("coverUpdatedAt", ms.optLong("coverUpdatedAt", 0L))
+                            .put("instrumentalUpdatedAt", ms.optLong("instrumentalUpdatedAt", 0L))
                         val (uCode, uRaw) = syncHttpRequest("$pcUrl/api/sync/v2/upload-song", "POST", pin, metaPayload.toString(), 45000)
                         if (uCode in 200..299) {
                             var audioUploadOk = true
@@ -3869,6 +4029,14 @@ class LocalAppServer(private val appContext: Context) {
                                 if (f.exists()) {
                                     val (cOk, cReason) = syncUploadFile("$pcUrl/api/sync/v2/upload-file/$mid/cover", pin, f)
                                     if (!cOk) recordSyncError("↑ $title (obal)", cReason)
+                                }
+                            }
+                            val mInst = ms.optString("instrumentalFile", "").trim()
+                            if (mInst.isNotEmpty() && mInst != "null") {
+                                val f = File(appContext.filesDir, mInst.removePrefix("/"))
+                                if (f.exists()) {
+                                    val (iOk, iReason) = syncUploadFile("$pcUrl/api/sync/v2/upload-file/$mid/instrumental", pin, f, ms.optLong("instrumentalUpdatedAt", 0L))
+                                    if (!iOk) recordSyncError("↑ $title (instrumentál)", iReason)
                                 }
                             }
                             if (audioUploadOk) {
@@ -3927,6 +4095,15 @@ class LocalAppServer(private val appContext: Context) {
                     val pcCoverTs = ps.optLong("coverUpdatedAt", 0L)
                     val mobCoverTs = ms.optLong("coverUpdatedAt", 0L)
 
+                    val mInstRel = ms.optString("instrumentalFile", "").trim()
+                    val mInstFile = if (mInstRel.isNotEmpty() && mInstRel != "null") File(appContext.filesDir, mInstRel.removePrefix("/")) else null
+                    val mInstSize = if (mInstFile != null && mInstFile.exists()) mInstFile.length() else 0L
+                    val mobInstTs = ms.optLong("instrumentalUpdatedAt", 0L)
+                    val pcInst = ps.optString("instrumentalFile", "").trim()
+                    val pcInstSize = ps.optLong("instrumentalSize", 0L)
+                    val pcInstTs = ps.optLong("instrumentalUpdatedAt", 0L)
+                    var pushInstDeleteToPc = false
+
                     // Repair missing/0B audio or missing/replaced cover on Mobile from PC
                     if (doDownload) {
                         if (mAudioSize <= 0L && pcAudio.isNotEmpty() && pcAudio != "null" && pcAudioSize > 0L) {
@@ -3963,6 +4140,32 @@ class LocalAppServer(private val appContext: Context) {
                                 }
                             }
                         }
+                        val pcHasNewerInst = pcInst.isNotEmpty() && pcInst != "null" && pcInstSize > 0L &&
+                            ((mInstSize <= 0L && mobInstTs <= pcInstTs) || (pcInstTs > mobInstTs && pcInstTs > 0L))
+                        if (pcHasNewerInst) {
+                            val fname = pcInst.substringAfterLast('/')
+                            if (fname.isNotEmpty()) {
+                                val songDir = File(dataDir, mid).apply { mkdirs() }
+                                songDir.listFiles()?.filter { it.name.startsWith("instrumental.") && it.name != fname }?.forEach { it.delete() }
+                                val encName = encodeUrlPathSegment(fname)
+                                val (iOk, iReason) = syncDownloadFile("$pcUrl/api/sync/v2/file/$pid/$encName", pin, File(songDir, fname), pcInstSize)
+                                if (iOk) {
+                                    val freshTs = if (pcInstTs > 0L) pcInstTs else System.currentTimeMillis()
+                                    ms.put("instrumentalFile", "/data/$mid/$fname")
+                                    ms.put("instrumentalUpdatedAt", freshTs)
+                                    ms.put("metaUpdatedAt", maxOf(ms.optLong("metaUpdatedAt", 0L), freshTs))
+                                    syncRepaired++
+                                } else {
+                                    recordSyncError("🔧 $title (instrumentál)", iReason)
+                                }
+                            }
+                        } else if (pcInstSize <= 0L && pcInstTs > mobInstTs && mInstSize > 0L) {
+                            File(dataDir, mid).listFiles()?.filter { it.name.startsWith("instrumental.") }?.forEach { it.delete() }
+                            ms.put("instrumentalFile", JSONObject.NULL)
+                            ms.put("instrumentalUpdatedAt", pcInstTs)
+                            ms.put("metaUpdatedAt", maxOf(ms.optLong("metaUpdatedAt", 0L), pcInstTs))
+                            syncRepaired++
+                        }
                     }
 
                     // Repair missing/0B audio or missing/replaced cover on PC from Mobile
@@ -3976,6 +4179,14 @@ class LocalAppServer(private val appContext: Context) {
                         if (mobHasNewerCover && mCoverFile != null) {
                             val (cOk, cReason) = syncUploadFile("$pcUrl/api/sync/v2/upload-file/$pid/cover", pin, mCoverFile)
                             if (cOk) syncRepaired++ else recordSyncError("🔧 $title (obal → PC)", cReason)
+                        }
+                        val mobHasNewerInst = mInstFile != null && mInstSize > 0L &&
+                            ((pcInstSize <= 0L && pcInstTs <= mobInstTs) || (mobInstTs > pcInstTs && mobInstTs > 0L))
+                        if (mobHasNewerInst && mInstFile != null) {
+                            val (iOk, iReason) = syncUploadFile("$pcUrl/api/sync/v2/upload-file/$pid/instrumental", pin, mInstFile, mobInstTs)
+                            if (iOk) syncRepaired++ else recordSyncError("🔧 $title (instrumentál → PC)", iReason)
+                        } else if (mInstSize <= 0L && mobInstTs > pcInstTs && pcInstSize > 0L) {
+                            pushInstDeleteToPc = true
                         }
                     }
 
@@ -4029,6 +4240,10 @@ class LocalAppServer(private val appContext: Context) {
                         mode == "mobile_to_pc" -> (mobBpm == null && pcBpm != null)
                         else -> (pcBpm != null || mobBpm == null)
                     }
+                    if (pcMetaTs == mobMetaTs && (pcTitle != mobTitle || pcArtist != mobArtist || pcAlbum != mobAlbum || pcLrc != mobLrc)) {
+                        conflicts.add("$bestTitle (metadata)")
+                    }
+                    if (pcBpmTs == mobBpmTs && pcBpm != mobBpm) conflicts.add("$bestTitle (BPM)")
                     val bestBpm = if (winFromPc) pcBpm else mobBpm
                     val bestVerified = if (winFromPc) ps.optBoolean("bpmVerified", false) else ms.optBoolean("bpmVerified", false)
                     val bestSource = if (bestBpm != null) {
@@ -4072,6 +4287,13 @@ class LocalAppServer(private val appContext: Context) {
                         if (bestAlbum != pcAlbum && (!metaWinPc || pcAlbum.isEmpty())) { upd.put("album", bestAlbum); hasDelta = true }
                         if (bestLrc != pcLrc && bestLrc.isNotEmpty()) { upd.put("lyrics", bestLrc); hasDelta = true }
                         if (bestFav != pcFav) { upd.put("favorite", bestFav); hasDelta = true }
+                        if (pushInstDeleteToPc) {
+                            upd.put("instrumentalDeleted", true)
+                            upd.put("instrumentalFile", JSONObject.NULL)
+                            upd.put("instrumentalUpdatedAt", mobInstTs)
+                            syncRepaired++
+                            hasDelta = true
+                        }
                         if (hasDelta) {
                             upd.put("metaUpdatedAt", bestMetaTs)
                             pcSongUpdates.put(upd)
@@ -4233,6 +4455,7 @@ class LocalAppServer(private val appContext: Context) {
                         songsJsonFile.writeText(mobSongs.toString(), StandardCharsets.UTF_8)
                         playlistsJsonFile.writeText(mergedMobPlaylists.toString(), StandardCharsets.UTF_8)
                         statsJsonFile.writeText(mergedMobStats.toString(), StandardCharsets.UTF_8)
+                        jsonTextCache.clear()
                     }
                     mobSongsDirty = false
                 }
@@ -4244,6 +4467,7 @@ class LocalAppServer(private val appContext: Context) {
                 if (syncRepaired > 0) summaryParts.add("opraveno souborů: $syncRepaired")
                 summaryParts.add("playlistů: $syncMergedPlaylists")
                 if (syncFailed > 0) summaryParts.add("selhalo: $syncFailed")
+                if (conflicts.isNotEmpty()) summaryParts.add("rozdíly se stejným časem (" + conflicts.size + ") · " + conflicts.take(4).joinToString())
                 val summaryStr = summaryParts.joinToString(", ").replaceFirstChar { it.uppercase() }
 
                 // Push merged deltas back to PC via Sync v2 commit-meta (never overwrite PC in pc_to_mobile mode!)

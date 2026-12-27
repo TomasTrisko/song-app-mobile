@@ -77,6 +77,9 @@ class MusicForegroundService : Service() {
 
         mediaSession = MediaSessionCompat(this, "PulseMediaSession").apply {
             setCallback(object : MediaSessionCompat.Callback() {
+                override fun onPlayFromMediaId(mediaId: String?, extras: android.os.Bundle?) {
+                    if (mediaId != null && mediaId.matches(Regex("[a-zA-Z0-9_-]+"))) onMediaAction?.invoke("car:" + mediaId)
+                }
                 override fun onPlay() { onMediaAction?.invoke("play") }
                 override fun onPause() { onMediaAction?.invoke("pause") }
                 override fun onSkipToNext() { onMediaAction?.invoke("next") }
@@ -86,6 +89,7 @@ class MusicForegroundService : Service() {
             isActive = true
         }
 
+        PulseCarService.activeToken = mediaSession.sessionToken
         val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(becomingNoisyReceiver, noisyFilter, Context.RECEIVER_EXPORTED)
@@ -230,7 +234,7 @@ class MusicForegroundService : Service() {
         }
         mediaSession.setMetadata(metaBuilder.build())
 
-        val actions = PlaybackStateCompat.ACTION_PLAY or
+        val actions = PlaybackStateCompat.ACTION_PLAY_FROM_MEDIA_ID or PlaybackStateCompat.ACTION_PLAY or
             PlaybackStateCompat.ACTION_PAUSE or
             PlaybackStateCompat.ACTION_PLAY_PAUSE or
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
@@ -251,7 +255,8 @@ class MusicForegroundService : Service() {
         releaseWakeLockSafe()
         try {
             mediaSession.isActive = false
-            mediaSession.release()
+            PulseCarService.activeToken = null
+        mediaSession.release()
         } catch (_: Exception) {}
         super.onDestroy()
     }
