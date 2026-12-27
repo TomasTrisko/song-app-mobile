@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -8,7 +10,7 @@ val appVersionName = (project.findProperty("versionName") as String?)?.ifBlank {
 val githubRepo = ((project.findProperty("githubRepo") as String?) ?: "").replace("\"", "")
 
 val privateDir = rootProject.file("../../Pulse-private")
-val signingValues = java.util.Properties().apply {
+val signingValues = Properties().apply {
  val source = privateDir.resolve("signing.properties")
  if (source.isFile) source.inputStream().use { load(it) }
 }
