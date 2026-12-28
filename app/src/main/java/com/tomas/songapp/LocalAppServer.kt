@@ -3229,13 +3229,24 @@ class LocalAppServer(private val appContext: Context) {
         return try {
             ensureYoutubeDlInit()
             val clean = query.replace(Regex("[\"`$\\\\]"), " ").trim()
-            val req = YoutubeDLRequest("ytsearch$limit:$clean").apply {
+            fun searchRequest() = YoutubeDLRequest("ytsearch$limit:$clean").apply {
                 addOption("--flat-playlist")
                 addOption("--dump-json")
                 addOption("--no-warnings")
                 addOption("--socket-timeout", "15")
             }
-            val rawOut = YoutubeDL.getInstance().execute(req).out ?: ""
+            fun executeSearch(): String {
+                val response = YoutubeDL.getInstance().execute(searchRequest())
+                if (response.exitCode != 0) throw IOException("yt-dlp: ${response.err.orEmpty().takeLast(250)}")
+                return response.out.orEmpty()
+            }
+            val rawOut = try {
+                executeSearch()
+            } catch (failure: Exception) {
+                if (failure is InterruptedException || ytdlUpdatedThisSession) throw failure
+                updateYoutubeDlOnce()
+                executeSearch()
+            }
             val results = JSONArray()
             for (line in rawOut.split(Regex("\\r?\\n"))) {
                 val tr = line.trim()
