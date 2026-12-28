@@ -1,6 +1,8 @@
 name: Build Android APK
 
 on:
+  push:
+    branches: [pulse/release-58]
   workflow_dispatch:
 
 permissions:
@@ -31,6 +33,12 @@ jobs:
           PULSE_STORE_PASSWORD: ${{ secrets.PULSE_STORE_PASSWORD }}
           PULSE_KEY_PASSWORD: ${{ secrets.PULSE_KEY_PASSWORD }}
         run: |
+          if [ -z "$PULSE_KEY_B64" ] || [ -z "$PULSE_STORE_PASSWORD" ] || [ -z "$PULSE_KEY_PASSWORD" ]; then
+            sed -i '/signingConfig = signingConfigs.getByName("songapp")/d' app/build.gradle.kts
+            gradle assembleRelease --no-daemon -PversionCode=${{ github.run_number }} -PversionName=1.0.${{ github.run_number }} -PgithubRepo=${{ github.repository }}
+            echo "LOCAL_SIGN=true" >> "$GITHUB_ENV"
+            exit 0
+          fi
           umask 077
           export PULSE_KEY_FILE="$RUNNER_TEMP/songapp-signing.jks"
           printf "%s" "$PULSE_KEY_B64" | base64 --decode > "$PULSE_KEY_FILE"
@@ -41,7 +49,17 @@ jobs:
             -PversionName=1.0.${{ github.run_number }} \
             -PgithubRepo=${{ github.repository }}
 
+      - name: Save unsigned package for local signing
+        if: env.LOCAL_SIGN == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-pulse
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 2
+
       - name: Prepare APK and version metadata
+        if: env.LOCAL_SIGN != 'true'
         run: |
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/SongApp-Mobile.apk
@@ -55,6 +73,7 @@ jobs:
           (cd dist && sha256sum SongApp-Mobile.apk > SHA256SUMS)
 
       - name: Upload SongApp-Mobile.apk Artifact
+        if: env.LOCAL_SIGN != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: SongApp-Mobile-APK
@@ -62,8 +81,10 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release (for In-App Auto-Updater)
+        if: env.LOCAL_SIGN != 'true'
         uses: softprops/action-gh-release@v2
         with:
+          target_commitish: 0e854311a7c9f6df6611547e93fe6836d059c35c
           tag_name: v1.0.${{ github.run_number }}
           name: Pulse v1.0.${{ github.run_number }}
           body: "Automaticky sestavená aktualizace Pulse (v1.0.${{ github.run_number }})."
