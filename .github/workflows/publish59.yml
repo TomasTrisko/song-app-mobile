@@ -1,0 +1,36 @@
+name: Publish locally signed Pulse 1.0.59
+on:
+  push:
+    branches: [pulse/publish-59]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53070705956
+          name: unsigned-pulse
+      - name: Verify locally signed package
+        run: |
+          set -eu
+          head -c 100568288 app-release-unsigned.apk > SongApp-Mobile.apk
+          base64 -d release59/apk-tail.b64 >> SongApp-Mobile.apk
+          echo '66875d46fb9918772adba1911f1c8bd023345f49b5045f90bce0fb33aad93374  SongApp-Mobile.apk' > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$tools" verify --print-certs SongApp-Mobile.apk | grep -F '60c2adf839e5df822d7f5db4dcb6e253414a82210fdd38ba352746b7ab0a94e1'
+          "$(dirname "$tools")/aapt" dump badging SongApp-Mobile.apk | grep -F "package: name='com.tomas.songapp' versionCode='59' versionName='1.0.59'"
+          unzip -p SongApp-Mobile.apk assets/web/modules.txt | grep -F lyric-versions.js
+          echo '{"versionCode":59,"versionName":"1.0.59","repo":"TomasTrisko/song-app-mobile"}' > version.json
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v1.0.59 SongApp-Mobile.apk version.json SHA256SUMS --target 3c50b09b7c83341f64297607241fa0eee53babf1 --title "Pulse v1.0.59 – Vlastní lyrics" --notes "V přehrávači otevři Lyrics → ＋ Lyrics. Vlož vlastní text nebo soubor TXT či LRC. Bez časů se verze přizpůsobí originálu. Pro obousměrnou synchronizaci verzí včetně úprav a smazání aktualizuj také [Pulse Desktop](https://github.com/TomasTrisko/song-database) a restartuj server. Pro aktualizaci telefonu stáhni SongApp-Mobile.apk."
