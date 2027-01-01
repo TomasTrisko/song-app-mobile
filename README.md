@@ -2,6 +2,17 @@
 
 Samostatná Android aplikace **Pulse** (`com.tomas.songapp`) s **vestavěným lokálním HTTP serverem v Kotlinu**, **přehráváním i při zamčeném displeji** (`MusicForegroundService` + WakeLock + MediaSession), **stahováním skladeb a celých playlistů na pozadí** (`DownloadForegroundService` + nativní `yt-dlp` & `ffmpeg`), **synchronizací PC ↔ Mobil** a **100 % offline přehráváním**.
 
+## Vlastní lyrics a synchronizace s Androidem v1.0.59
+
+[Stáhnout APK](https://github.com/TomasTrisko/song-app-mobile/releases/download/v1.0.59/SongApp-Mobile.apk) · [Pulse pro Windows](https://github.com/TomasTrisko/song-database)
+
+1. Na PC v detailu skladby stiskni **+ vedle Lyrics**. Na telefonu otevři přehrávač → **Lyrics → ＋ Lyrics**.
+2. Zadej jazyk nebo název, vlož text nebo vyber soubor TXT či LRC v UTF-8. Ulož verzi. Výběrem **Originál** se vrátíš k původnímu textu.
+3. Časy z LRC mají přednost. U prostého textu se časování přebírá z originálu podle neprázdných řádků. Při různém počtu řádků je přibližné. Bez časů v originálu Pulse použije délku skladby.
+4. Aktualizuj obě zařízení. Na PC zachovej složku `data/`, restartuj `spustit.bat` a obnov stránku přes Ctrl+F5. V **Sync PC ↔ Mobil** zapni synchronizaci na PC, na telefonu zadej adresu a PIN z PC a spusť obousměrné sloučení. Po dokončení obnov otevřenou knihovnu. Před prvním sloučením si vytvoř zálohu.
+5. Každá verze se přenáší samostatně včetně úprav a smazání. U stejné verze vyhraje novější změna podle času zařízení, proto používej automatické nastavení hodin. Dvě nezávisle založené verze se stejným názvem zůstanou oddělené. Výběr zobrazené verze zůstává místní.
+
+
 ## Sestavení a aktualizace
 
 Do samostatného repozitáře vlož pouze obsah song-app-mobile včetně .github. Zkontroluj i historii repozitáře. Původní verze obsahovala hesla i podpisový soubor. Při dřívějším zveřejnění považuj klíč za potenciálně kompromitovaný.

@@ -6,6 +6,7 @@ statistics.js
 player-view.js
 sync.js
 library.js
+lyric-versions.js
 lyrics.js
 player.js
 queue.js

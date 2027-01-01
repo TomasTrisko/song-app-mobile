@@ -975,6 +975,7 @@
       <!-- NP TAB 2: LYRICS -->
       <div class="np-panel" id="npTabLyrics">
         <div class="lyrics-tools-bar">
+          <button type="button" class="btn btn-secondary btn-xs" id="addLyricVersion" aria-label="Přidat lyrics">＋ Lyrics</button>
           <span class="sync-badge" id="syncBadge" style="display:none;"></span>
           <button type="button" class="btn btn-secondary btn-xs" id="npFindLyricsBtn">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
@@ -1002,7 +1003,11 @@
           </button>
         </div>
 
-        <div class="translate-bar" id="translateBar">
+        <div id="lyricVersionBar" hidden>
+              <select id="lyricVersion" aria-label="Verze lyrics"></select>
+              <button type="button" class="btn btn-secondary btn-xs" id="editLyricVersion">Upravit</button>
+            </div>
+            <div class="translate-bar" id="translateBar">
           <div class="translate-row">
             <button type="button" class="custom-select-btn" id="translateLangTrigger" style="flex:1;">
               <span id="translateLangLabel">Čeština</span>
@@ -1886,6 +1891,35 @@
   </button>
   <div class="toast" id="toast"></div>
   <audio id="audioPlayer" crossorigin="anonymous" preload="metadata"></audio>
+  <dialog id="lyricEditor" aria-labelledby="lyricEditorTitle">
+    <form class="modal" id="lyricVersionForm">
+      <div class="modal-header">
+        <h2 id="lyricEditorTitle">Přidat lyrics</h2>
+        <button type="button" class="icon-btn" id="closeLyricEditor" aria-label="Zavřít">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label for="lyricLanguage">Jazyk nebo název verze</label>
+          <input type="text" id="lyricLanguage" placeholder="Např. Ukrajinština" maxlength="64" required autofocus />
+        </div>
+        <div class="field">
+          <div class="lyric-file-row">
+            <label for="lyricVersionText">Text skladby</label>
+            <button type="button" id="chooseLyricFile" class="btn btn-secondary btn-xs">Načíst TXT / LRC</button>
+            <input id="lyricFile" type="file" accept=".txt,.lrc" hidden />
+          </div>
+          <textarea id="lyricVersionText" rows="10" placeholder="Vlož text po řádcích. Bez časových značek použiju časy originálu." required maxlength="100000"></textarea>
+        </div>
+        <p id="lyricTimingInfo" aria-live="polite"></p>
+        <p id="lyricVersionError" role="alert" hidden></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="deleteLyricVersion">Smazat</button>
+        <button type="button" class="btn btn-secondary" id="cancelLyricEditor">Zrušit</button>
+        <button type="submit" class="btn btn-primary" id="saveLyricVersion">Uložit</button>
+      </div>
+    </form>
+  </dialog>
   <script src="/script.js"></script>
   <script src="/fun.js"></script>
 </body>

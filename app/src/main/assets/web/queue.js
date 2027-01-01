@@ -11,13 +11,14 @@ function renderQueuePill() {
 function getUpcomingQueueSongs(limit = 20) {
   const playable = getPlayableQueue();
   if (!playable.length) return [];
+  const playableIds = new Set(playable.map((s) => s.id));
   if (state.shuffle && playable.length > 1) {
     const out = [], seen = new Set();
     if (state.playingId) seen.add(state.playingId);
     if (state.shuffleCursor >= 0 && state.shuffleCursor < state.shuffleHistory.length - 1) {
       for (let i = state.shuffleCursor + 1; i < state.shuffleHistory.length && out.length < limit; i++) {
         const s = getSongById(state.shuffleHistory[i]);
-        if (s?.audioFile && !seen.has(s.id)) { seen.add(s.id); out.push(s); }
+        if (s?.audioFile && playableIds.has(s.id) && !seen.has(s.id)) { seen.add(s.id); out.push(s); }
       }
     }
     const previewIds = ensureShufflePreview(playable, limit);
@@ -40,7 +41,8 @@ function getUpcomingQueueSongs(limit = 20) {
 
 function renderQueueSheet() {
   const pl = state.playQueuePlaylistId ? state.playlists.find((p) => p.id === state.playQueuePlaylistId) : null;
-  const srcName = pl ? pl.name : "Všechny písničky";
+  const filterName = !pl ? (QUEUE_FILTER_LABELS[state.playQueueFilter] || null) : null;
+  const srcName = [pl ? pl.name : "Všechny písničky", filterName].filter(Boolean).join(" • ");
   const bits = [srcName, state.shuffle ? "Shuffle" : null, state.repeatMode === "one" ? "Opakovat 1" : state.repeatMode === "all" ? "Opakovat vše" : null].filter(Boolean);
   $("queueSheetSource").textContent = bits.join(" • ");
 
@@ -325,7 +327,8 @@ function renderPlayer() {
 
 function renderNowPlayingHeaderAndActions() {
   const pl = state.playQueuePlaylistId ? state.playlists.find((p) => p.id === state.playQueuePlaylistId) : null;
-  $("npQueueLabel").textContent = pl ? pl.name : "Všechny písničky";
+  const filterName = !pl ? (QUEUE_FILTER_LABELS[state.playQueueFilter] || null) : null;
+  $("npQueueLabel").textContent = [pl ? pl.name : "Všechny písničky", filterName].filter(Boolean).join(" • ");
 }
 
 function renderNowPlaying() {

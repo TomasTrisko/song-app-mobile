@@ -2494,3 +2494,26 @@ body.lightweight .sliding-pill { transition: none !important; }
   background: linear-gradient(135deg, var(--accent), var(--accent2));
   border-radius: 999px;
 }
+
+#lyricVersionBar:not([hidden]), .lyric-file-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+#lyricVersionBar { padding:10px 16px 0; }
+#lyricVersion { flex:1; min-width:0; color-scheme:dark; background:var(--bg-elevated); color:var(--text-primary); border:1px solid var(--border); border-radius:var(--radius-sm); padding:7px; font:inherit; font-size:.82rem; }
+#lyricEditor { margin:auto; padding:0; width:min(480px,94vw); border:none; color:var(--text-primary); background:transparent; border-radius:var(--radius-lg); }
+#lyricEditor::backdrop { background:rgba(0,0,0,.62); }
+#lyricEditor .modal { transform:none; }
+#lyricTimingInfo, #lyricVersionError { font-size:.8rem; line-height:1.5; color:var(--text-secondary); }
+#lyricVersionError, #deleteLyricVersion { color:#fca5a5; }
+#deleteLyricVersion { margin-right:auto; }
+#lyricEditor [hidden], #editLyricVersion[hidden] { display:none; }
+#lyricEditor .modal { display:flex; flex-direction:column; max-height:86dvh; background:var(--bg-surface); border:1px solid var(--border); border-radius:18px; }
+#lyricEditor .modal-header, #lyricEditor .modal-footer {display:flex;align-items:center;gap:8px;padding:14px 16px}
+#lyricEditor .modal-header {justify-content:space-between;border-bottom:1px solid var(--border)}
+#lyricEditor h2 {font-size:1.04rem}
+#lyricEditor .modal-footer {justify-content:flex-end; border-top:1px solid var(--border)}
+#lyricEditor .modal-body {padding:16px; overflow:auto; min-height:0}
+#lyricEditor .field {display:grid;gap:8px;margin-bottom:12px;font-size:.86rem}
+#lyricEditor input[type=text], #lyricEditor textarea {width:100%; min-width:0; color:var(--text-primary);background:var(--bg-input);border:1px solid var(--border);border-radius:10px;font:inherit;padding:10px}
+#lyricEditor textarea {height:29dvh;line-height:1.55}
+#lyricVersionBar {padding:0 0 8px;flex-shrink:0}
+#lyricVersion {border-radius:10px}
+#addLyricVersion {color:var(--accent-text)}

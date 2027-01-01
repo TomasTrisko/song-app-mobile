@@ -333,6 +333,7 @@ const state = {
   activeTab: "Library",
   activePlaylistId: null,
   playQueuePlaylistId: null,
+  playQueueFilter: "all",
   editingPlaylistId: null,
   addToPlaylistSongId: null,
   search: "",

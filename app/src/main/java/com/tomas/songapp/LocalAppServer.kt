@@ -598,6 +598,28 @@ class LocalAppServer(private val appContext: Context) {
                         if (s.optString("id") == id) {
                             val nowMs = System.currentTimeMillis()
                             var metaChanged = false
+                            body.optJSONObject("lyricVersion")?.let { v ->
+                                if (syncState == "running") {
+                                    sendError(out, 423, "Sync"); return
+                                }
+                                val vid = v.optString("id")
+                                val label = v.optString("label").trim()
+                                val text = v.optString("text").trim()
+                                val remove = v.optBoolean("remove")
+                                if (!vid.matches(Regex("[a-zA-Z0-9_-]{1,64}")) ||
+                                    (!remove && (label.length !in 1..64 || text.length !in 1..100000))) {
+                                    sendError(out, 400, "Invalid lyrics"); return
+                                }
+                                val versions = lyricMap(s).toMutableMap()
+                                if (!remove && versions.any { (key, item) -> key != vid && item.optString("label").equals(label, true) }) {
+                                    sendError(out, 409, "Duplicate lyrics"); return
+                                }
+                                val stamp = maxOf(nowMs, (versions[vid]?.optLong("updatedAt") ?: 0L) + 1L)
+                                val entry = JSONObject().put("id", vid).put("updatedAt", stamp)
+                                if (remove) entry.put("deleted", true) else entry.put("label", label).put("text", text)
+                                versions[vid] = entry
+                                s.put("lyricVersions", JSONArray(versions.values.toList()))
+                            }
                             if (body.has("title")) { s.put("title", body.optString("title").trim()); metaChanged = true }
                             if (body.has("artist")) { s.put("artist", body.optString("artist").trim()); metaChanged = true }
                             if (body.has("album")) { s.put("album", body.optString("album").trim()); metaChanged = true }
@@ -3225,6 +3247,39 @@ class LocalAppServer(private val appContext: Context) {
     }
 
     // ===================== NATIVE YOUTUBE SEARCH =====================
+    // Each translation has its own clock, independent of title/BPM changes.
+    private fun lyricMap(song: JSONObject): Map<String, JSONObject> {
+        val versions = song.optJSONArray("lyricVersions") ?: return emptyMap()
+        val out = sortedMapOf<String, JSONObject>()
+        for (i in 0 until versions.length()) {
+            val v = versions.optJSONObject(i) ?: continue
+            val id = v.optString("id")
+            if (id.isNotBlank()) out[id] = v
+        }
+        return out
+    }
+
+    private fun mergeLyrics(pc: JSONObject, mobile: JSONObject): Map<String, JSONObject> {
+        val result = lyricMap(pc).toSortedMap()
+        for ((id, v) in lyricMap(mobile)) {
+            val old = result[id]
+            val stamp = v.optLong("updatedAt")
+            if (old == null || stamp > old.optLong("updatedAt") ||
+                (stamp == old.optLong("updatedAt") && v.optBoolean("deleted"))) result[id] = v
+        }
+        return result
+    }
+
+    private fun lyricsDiffer(song: JSONObject, versions: Map<String, JSONObject>): Boolean {
+        val current = lyricMap(song)
+        return current.size != versions.size || versions.any { (id, v) ->
+            val old = current[id]
+            old == null || old.optLong("updatedAt") != v.optLong("updatedAt") ||
+                old.optBoolean("deleted") != v.optBoolean("deleted") ||
+                old.optString("label") != v.optString("label") || old.optString("text") != v.optString("text")
+        }
+    }
+
     private fun searchYoutubeNative(query: String, limit: Int): JSONObject {
         return try {
             ensureYoutubeDlInit()
@@ -3688,6 +3743,7 @@ class LocalAppServer(private val appContext: Context) {
                         ps.optBoolean("bpmVerified", false) != found.optBoolean("bpmVerified", false) ||
                         ps.optInt("bpmOffsetMs", 0) != found.optInt("bpmOffsetMs", 0) ||
                         (pcMetaTs > 0L && mobMetaTs > 0L && pcMetaTs != mobMetaTs) ||
+                        lyricsDiffer(ps, lyricMap(found)) ||
                         ps.optString("lyrics", "").trim() != found.optString("lyrics", "").trim() ||
                         ps.optString("album", "").trim() != found.optString("album", "").trim() ||
                         ps.optBoolean("favorite", false) != found.optBoolean("favorite", false)
@@ -3941,6 +3997,7 @@ class LocalAppServer(private val appContext: Context) {
                             .put("title", title)
                             .put("artist", ps.optString("artist", ""))
                             .put("album", ps.optString("album", ""))
+                            .put("lyricVersions", ps.optJSONArray("lyricVersions") ?: JSONArray())
                             .put("lyrics", ps.optString("lyrics", ""))
                             .put("favorite", ps.optBoolean("favorite", false))
                             .put("bpm", if (dlBpm != null) dlBpm else JSONObject.NULL)
@@ -3999,6 +4056,7 @@ class LocalAppServer(private val appContext: Context) {
                             .put("title", title)
                             .put("artist", ms.optString("artist", ""))
                             .put("album", ms.optString("album", ""))
+                            .put("lyricVersions", ms.optJSONArray("lyricVersions") ?: JSONArray())
                             .put("lyrics", ms.optString("lyrics", ""))
                             .put("favorite", ms.optBoolean("favorite", false))
                             .put("bpm", if (ulBpm != null) ulBpm else JSONObject.NULL)
@@ -4188,6 +4246,7 @@ class LocalAppServer(private val appContext: Context) {
                         }
                     }
 
+                    val mergedLyrics = mergeLyrics(ps, ms)
                     // Text metadata conflict resolution by metaUpdatedAt (fallback: synced lyrics / longer lyrics)
                     val pcMetaTs = ps.optLong("metaUpdatedAt", 0L)
                     val mobMetaTs = ms.optLong("metaUpdatedAt", 0L)
@@ -4264,6 +4323,10 @@ class LocalAppServer(private val appContext: Context) {
                         if (bestTitle.isNotEmpty() && bestTitle != mobTitle) { ms.put("title", bestTitle); pairMetaChanged = true }
                         if (bestArtist != mobArtist && (metaWinPc || mobArtist.isEmpty())) { ms.put("artist", bestArtist); pairMetaChanged = true }
                         if (bestAlbum != mobAlbum && (metaWinPc || mobAlbum.isEmpty())) { ms.put("album", bestAlbum); pairMetaChanged = true }
+                        if (lyricsDiffer(ms, mergedLyrics)) {
+                            ms.put("lyricVersions", JSONArray(mergedLyrics.values.toList()))
+                            pairMetaChanged = true
+                        }
                         if (bestLrc != mobLrc && bestLrc.isNotEmpty()) { ms.put("lyrics", bestLrc); pairMetaChanged = true }
                         if (bestFav != mobFav) { ms.put("favorite", bestFav); pairMetaChanged = true }
                         if (bestMetaTs > mobMetaTs) ms.put("metaUpdatedAt", bestMetaTs)
@@ -4283,6 +4346,10 @@ class LocalAppServer(private val appContext: Context) {
                         if (bestTitle.isNotEmpty() && bestTitle != pcTitle) { upd.put("title", bestTitle); hasDelta = true }
                         if (bestArtist != pcArtist && (!metaWinPc || pcArtist.isEmpty())) { upd.put("artist", bestArtist); hasDelta = true }
                         if (bestAlbum != pcAlbum && (!metaWinPc || pcAlbum.isEmpty())) { upd.put("album", bestAlbum); hasDelta = true }
+                        if (lyricsDiffer(ps, mergedLyrics)) {
+                            upd.put("lyricVersions", JSONArray(mergedLyrics.values.toList()))
+                            hasDelta = true
+                        }
                         if (bestLrc != pcLrc && bestLrc.isNotEmpty()) { upd.put("lyrics", bestLrc); hasDelta = true }
                         if (bestFav != pcFav) { upd.put("favorite", bestFav); hasDelta = true }
                         if (pushInstDeleteToPc) {

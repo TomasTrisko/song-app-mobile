@@ -206,6 +206,7 @@ async function translateCurrentLyrics() {
 let autoTranslatingKey = "";
 let autoTranslateTimer = null;
 function scheduleAutoTranslate(song) {
+  if (LyricVersions.active(song)) return;
   if (!song || !song.lyrics || !song.lyrics.trim()) return;
   if (!state.serverAvailable || !state.activeTranslationLang || state.translationMode === "original") return;
   const cacheKey = getTranslationCacheKey(song, state.activeTranslationLang);
@@ -242,6 +243,7 @@ function scheduleAutoTranslate(song) {
 
 // ===================== RENDER LYRICS & SYNC MODE =====================
 function renderLyricsView(song, forceRebuild = false) {
+  const version = song && LyricVersions.render(song);
   const lyricsEl = $("detailLyrics");
   const badgeEl = $("syncBadge");
   const syncBtn = $("syncLyricsBtn");
@@ -249,7 +251,7 @@ function renderLyricsView(song, forceRebuild = false) {
   const trBar = $("translateBar");
   const trModes = $("translateModes");
 
-  if (!song || !song.lyrics || !song.lyrics.trim()) {
+  if (!version && !song?.lyrics?.trim()) {
     badgeEl.style.display = "none";
     syncBtn.style.display = "none";
     toolbar.classList.remove("active");
@@ -277,19 +279,19 @@ function renderLyricsView(song, forceRebuild = false) {
   }
 
   toolbar.classList.remove("active");
-  trBar.classList.add("visible");
+  trBar.classList.toggle("visible", !version);
 
   const selectedLang = getSelectedTranslateLang();
   const cacheKey = selectedLang ? getTranslationCacheKey(song, selectedLang) : "";
-  const cachedLines = cacheKey ? state.translationCache[cacheKey] : null;
+  const cachedLines = !version && cacheKey ? state.translationCache[cacheKey] : null;
   const showTr = Boolean(cachedLines && state.activeTranslationLang === selectedLang && state.translationMode !== "original");
 
   trModes.classList.toggle("visible", Boolean(cachedLines && state.activeTranslationLang === selectedLang));
   trModes.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.trMode === state.translationMode));
 
-  const key = `${song.id}::${song.lyrics}::${showTr ? `${selectedLang}:${state.translationMode}` : "orig"}`;
+  const key = `${song.id}::${song.lyrics}::${version ? version.id + ":" + version.text : showTr ? `${selectedLang}:${state.translationMode}` : "orig"}`;
   if (forceRebuild || state.renderedLyricsKey !== key) {
-    state.parsedLyrics = parseLyrics(song.lyrics);
+    state.parsedLyrics = version ? LyricVersions.align(song.lyrics, version.text) : parseLyrics(song.lyrics);
     state.renderedLyricsKey = key;
     state.activeLyricIdx = -1;
 
@@ -298,7 +300,7 @@ function renderLyricsView(song, forceRebuild = false) {
     badgeEl.className = "sync-badge " + (isLrc ? "synced" : "auto");
     badgeEl.innerHTML = isLrc ? ICONS.check(13) : ICONS.clock(13);
     badgeEl.title = isLrc ? "Synchronizované LRC lyrics" : "Automatický odhad času";
-    syncBtn.style.display = song.audioFile ? "inline-flex" : "none";
+    syncBtn.style.display = !version && song.audioFile ? "inline-flex" : "none";
     $("syncLyricsBtnText").textContent = isLrc ? "Přesync" : "Sync";
 
     lyricsEl.innerHTML = state.parsedLyrics.lines.map((line, i) => {
@@ -482,6 +484,7 @@ let fsLastSongId = null;
 function renderFsLyrics(force = false) {
   const song = getSongById(state.playingId || state.selectedId);
   if (!song) return;
+  const version = LyricVersions.active(song);
   const songChanged = fsLastSongId !== song.id;
   fsLastSongId = song.id;
   const displayTitle = getDisplaySongTitle(song);
@@ -506,24 +509,24 @@ function renderFsLyrics(force = false) {
 
   const selectedLang = state.activeTranslationLang || getSelectedTranslateLang();
   const cacheKey = selectedLang ? getTranslationCacheKey(song, selectedLang) : "";
-  const cachedLines = cacheKey ? state.translationCache[cacheKey] : null;
+  const cachedLines = !version && cacheKey ? state.translationCache[cacheKey] : null;
   const showTr = Boolean(cachedLines && state.activeTranslationLang === selectedLang && state.translationMode !== "original");
   const fsTrBtn = $("fsTranslateBtn"), fsTrLbl = $("fsTranslateLabel");
   if (fsTrBtn) {
     fsTrBtn.classList.toggle("active", showTr);
-    fsTrBtn.disabled = !song.lyrics?.trim();
+    fsTrBtn.disabled = !!version || !song.lyrics?.trim();
   }
   if (fsTrLbl && !fsTrBtn?.dataset.loading) fsTrLbl.textContent = showTr ? "Originál" : "Přeložit";
   syncInstrumentalButtons();
 
-  const key = `${song.id}::${song.lyrics || ""}::${showTr ? `${selectedLang}:${state.translationMode}` : "orig"}`;
+  const key = `${song.id}::${song.lyrics || ""}::${version ? version.id + ":" + version.text : showTr ? `${selectedLang}:${state.translationMode}` : "orig"}`;
   if (force || fsRenderedKey !== key) {
     fsRenderedKey = key;
-    if (!song.lyrics?.trim()) {
+    if (!version && !song.lyrics?.trim()) {
       $("fsLyricsContent").innerHTML = `<div class="fs-lyric-line" style="cursor:default;">Tato písnička nemá zadané lyrics.</div>`;
     } else {
-      const parsed = parseLyrics(song.lyrics);
-      if (!state.parsedLyrics) state.parsedLyrics = parsed;
+      const parsed = version ? LyricVersions.align(song.lyrics, version.text) : parseLyrics(song.lyrics);
+      if (version || !state.parsedLyrics) state.parsedLyrics = parsed;
       $("fsLyricsContent").innerHTML = parsed.lines.map((line, i) => {
         if (line.isEmpty) return `<div class="fs-lyric-gap"></div>`;
         if (showTr && cachedLines[i]) {

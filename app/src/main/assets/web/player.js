@@ -73,8 +73,32 @@ function closeFsLyrics() {
 }
 
 // ===================== PLAYBACK, SHUFFLE (100% FULL CYCLE + 80% CROSS-CYCLE COOLDOWN + PERSISTENT HISTORY), QUEUE, A-B LOOP =====================
+const QUEUE_FILTER_LABELS = {
+  top: "Nejhranější",
+  recent: "Nedávno hrané",
+  lyrics: "S lyrics",
+  instrumental: "S instrumentálem",
+};
+
 function getPlayableQueue() {
-  const base = state.playQueuePlaylistId ? getPlaylistSongs(state.playQueuePlaylistId) : sortSongsList(state.songs);
+  let base = state.playQueuePlaylistId ? [...getPlaylistSongs(state.playQueuePlaylistId)] : sortSongsList(state.songs);
+  const filter = state.playQueuePlaylistId ? "all" : (state.playQueueFilter || "all");
+  if (filter === "lyrics") {
+    base = base.filter((s) => Boolean(s.lyrics && s.lyrics.trim()));
+  } else if (filter === "instrumental") {
+    base = base.filter((s) => Boolean(s.instrumentalFile));
+  } else if (filter === "top") {
+    base = base
+      .filter((s) => { const st = getSongStat(s.id); return st.totalSeconds > 0 || st.playCount > 0; })
+      .sort((a, b) => {
+        const sa = getSongStat(a.id), sb = getSongStat(b.id);
+        return (sb.totalSeconds - sa.totalSeconds) || (sb.playCount - sa.playCount);
+      });
+  } else if (filter === "recent") {
+    base = base
+      .filter((s) => getSongStat(s.id).lastPlayedAt > 0)
+      .sort((a, b) => getSongStat(b.id).lastPlayedAt - getSongStat(a.id).lastPlayedAt);
+  }
   return base.filter((s) => s.audioFile);
 }
 
@@ -90,7 +114,7 @@ function randInt(max) {
   return Math.floor(Math.random() * max);
 }
 
-const getShuffleQueueKey = () => state.playQueuePlaylistId || "__all__";
+const getShuffleQueueKey = () => `${state.playQueuePlaylistId || "__all__"}::${state.playQueueFilter || "all"}`;
 let shuffleStateDirty = false;
 
 function persistShuffleState(force = false) {
@@ -410,13 +434,19 @@ function toggleInstrumentalMode(forceValue = null) {
   showToast(nextMode ? "Přepnuto na Instrumentál (Karaoke)" : "Přepnuto na Originál");
 }
 
-function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true, startInstrumental = null) {
+function togglePlaySong(id, queuePlaylistId = undefined, recordHistory = true, startInstrumental = null, queueFilter = undefined) {
   const song = getSongById(id);
   if (!song || !song.audioFile) { showToast("Tato písnička nemá audio soubor.", true); return; }
 
   const prevPl = state.playQueuePlaylistId;
+  const prevFilter = state.playQueueFilter || "all";
   if (queuePlaylistId !== undefined) state.playQueuePlaylistId = queuePlaylistId;
-  if (prevPl !== state.playQueuePlaylistId) state.shufflePreview = [];
+  if (queueFilter !== undefined) state.playQueueFilter = queueFilter || "all";
+  else if (queuePlaylistId !== undefined && queuePlaylistId !== prevPl) state.playQueueFilter = "all";
+  if ((state.playQueueFilter === "instrumental" && !song.instrumentalFile) || (state.playQueueFilter === "lyrics" && !(song.lyrics && song.lyrics.trim()))) {
+    state.playQueueFilter = "all";
+  }
+  if (prevPl !== state.playQueuePlaylistId || prevFilter !== state.playQueueFilter) state.shufflePreview = [];
   state.selectedId = id;
   triggerHaptic("light");
 
@@ -494,11 +524,18 @@ function playAdjacent(step, isAutoEnd = false) {
     const nextId = state.upNextQueue.shift();
     renderQueuePill();
     if (state.npTab === "fx") renderUpNextList();
-    if (getSongById(nextId)?.audioFile) { togglePlaySong(nextId); return; }
+    if (getSongById(nextId)?.audioFile) { togglePlaySong(nextId, state.playQueuePlaylistId, true, null, state.playQueueFilter); return; }
   }
 
   const playable = getPlayableQueue();
   if (!playable.length) return;
+  const playableIds = new Set(playable.map((s) => s.id));
+  if (playable.length === 1 && playable[0].id === state.playingId) {
+    if (isAutoEnd && state.repeatMode === "off") return;
+    audioEl.currentTime = 0;
+    audioEl.play().catch(() => {});
+    return;
+  }
 
   if (state.shuffle) {
     ensureCurrentInShuffleHistory();
@@ -506,10 +543,10 @@ function playAdjacent(step, isAutoEnd = false) {
       // Navigate backward through remembered shuffle history
       for (let i = state.shuffleCursor - 1; i >= 0; i--) {
         const prevId = state.shuffleHistory[i];
-        if (prevId && prevId !== state.playingId && getSongById(prevId)?.audioFile) {
+        if (prevId && prevId !== state.playingId && playableIds.has(prevId) && getSongById(prevId)?.audioFile) {
           state.shuffleCursor = i;
           persistShuffleState();
-          togglePlaySong(prevId, undefined, false);
+          togglePlaySong(prevId, undefined, false, null, state.playQueueFilter);
           return;
         }
       }
@@ -524,7 +561,7 @@ function playAdjacent(step, isAutoEnd = false) {
         state.shuffleHistory.unshift(pick.id);
         state.shuffleCursor = 0;
         persistShuffleState();
-        togglePlaySong(pick.id, undefined, false);
+        togglePlaySong(pick.id, undefined, false, null, state.playQueueFilter);
       }
       return;
     }
@@ -533,15 +570,15 @@ function playAdjacent(step, isAutoEnd = false) {
       // If user previously stepped back in shuffle history, step forward to the exact remembered song first
       for (let i = state.shuffleCursor + 1; i < state.shuffleHistory.length; i++) {
         const nextId = state.shuffleHistory[i];
-        if (nextId && nextId !== state.playingId && getSongById(nextId)?.audioFile) {
+        if (nextId && nextId !== state.playingId && playableIds.has(nextId) && getSongById(nextId)?.audioFile) {
           state.shuffleCursor = i;
           persistShuffleState();
-          togglePlaySong(nextId, undefined, false);
+          togglePlaySong(nextId, undefined, false, null, state.playQueueFilter);
           return;
         }
       }
       const pick = pickNextShuffleSong(playable);
-      if (pick) togglePlaySong(pick.id, undefined, true);
+      if (pick) togglePlaySong(pick.id, undefined, true, null, state.playQueueFilter);
       return;
     }
   }
@@ -553,7 +590,7 @@ function playAdjacent(step, isAutoEnd = false) {
     else return;
   }
   if (nextIdx < 0) nextIdx = playable.length - 1;
-  togglePlaySong(playable[nextIdx].id);
+  togglePlaySong(playable[nextIdx].id, undefined, true, null, state.playQueueFilter);
 }
 
 function enqueueUpNext(songId) {

@@ -1,6 +1,8 @@
 function shuffleAllSongs() {
   state.playQueuePlaylistId = null;
+  state.playQueueFilter = state.libraryMode || "all";
   state.shuffle = true;
+  state.shufflePreview = [];
   triggerHaptic("medium");
   if (USE_NATIVE_AUDIO) {
     try {
@@ -9,6 +11,13 @@ function shuffleAllSongs() {
     } catch {}
   }
   if (state.settings.rememberPlaybackModes) { state.settings.lastShuffle = true; saveSettings(true); }
+  const playable = getPlayableQueue();
+  if (!playable.length) { showToast("V této kategorii není žádné audio.", true); return; }
+  if (playable.length === 1) {
+    togglePlaySong(playable[0].id, null, true, null, state.playQueueFilter);
+    openNowPlaying("player");
+    return;
+  }
   playAdjacent(1);
   openNowPlaying("player");
 }
@@ -23,9 +32,15 @@ on("libraryModeChips", "click", (e) => {
   const mode = chip.dataset.libMode || "all";
   if (state.libraryMode === mode) return;
   state.libraryMode = mode;
+  state.playQueuePlaylistId = null;
+  state.playQueueFilter = mode;
+  state.shufflePreview = [];
   $("libraryModeChips").querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === chip));
   triggerHaptic("light");
   renderLibrary();
+  renderPlayer();
+  if (state.npOpen) renderNowPlayingHeaderAndActions();
+  if ($("queueSheet")?.classList.contains("open")) renderQueueSheet();
 });
 
 // Stats Sheet
@@ -378,11 +393,12 @@ function handleSongContainerClick(e, fromPlaylist = false) {
   }
   const moreBtn = e.target.closest("[data-more-id]");
   if (moreBtn) { e.stopPropagation(); openSongActionSheet(moreBtn.dataset.moreId, fromPlaylist); return; }
+  const qFilter = fromPlaylist ? "all" : (state.searchOpen ? (state.searchFilter || "all") : (state.libraryMode || "all"));
   const playBtn = e.target.closest("[data-play-id]");
-  if (playBtn) { e.stopPropagation(); togglePlaySong(playBtn.dataset.playId, fromPlaylist ? state.activePlaylistId : null); return; }
+  if (playBtn) { e.stopPropagation(); togglePlaySong(playBtn.dataset.playId, fromPlaylist ? state.activePlaylistId : null, true, null, qFilter); return; }
   const row = e.target.closest("[data-song-id]");
   if (row) {
-    togglePlaySong(row.dataset.songId, fromPlaylist ? state.activePlaylistId : null);
+    togglePlaySong(row.dataset.songId, fromPlaylist ? state.activePlaylistId : null, true, null, qFilter);
     if (state.searchOpen) closeSearchDrawer();
     openNowPlaying("player");
   }
@@ -410,11 +426,15 @@ on("playPlaylistBtn", "click", () => {
   const songs = getPlaylistSongs(state.activePlaylistId).filter((s) => s.audioFile);
   if (!songs.length) { showToast("Playlist nemá žádné audio.", true); return; }
   state.playingId = null;
-  togglePlaySong(songs[0].id, state.activePlaylistId);
+  state.playQueueFilter = "all";
+  state.shufflePreview = [];
+  togglePlaySong(songs[0].id, state.activePlaylistId, true, null, "all");
   openNowPlaying("player");
 });
 on("shufflePlaylistBtn", "click", () => {
   state.playQueuePlaylistId = state.activePlaylistId;
+  state.playQueueFilter = "all";
+  state.shufflePreview = [];
   state.shuffle = true;
   triggerHaptic("medium");
   if (USE_NATIVE_AUDIO) {
@@ -433,7 +453,9 @@ on("playlistsList", "click", (e) => {
     const songs = getPlaylistSongs(playPl.dataset.playPl).filter((s) => s.audioFile);
     if (!songs.length) { showToast("Playlist je prázdný.", true); return; }
     state.playingId = null;
-    togglePlaySong(songs[0].id, playPl.dataset.playPl);
+    state.playQueueFilter = "all";
+    state.shufflePreview = [];
+    togglePlaySong(songs[0].id, playPl.dataset.playPl, true, null, "all");
     return;
   }
   const card = e.target.closest("[data-open-pl]");
@@ -828,8 +850,10 @@ on("translateModes", "click", (e) => {
 
 function seekToLyricIndex(idx) {
   const song = getSongById(state.playingId || state.selectedId);
-  if (!song || !song.audioFile || !song.lyrics?.trim()) return;
-  const parsed = state.parsedLyrics && state.selectedId === song.id ? state.parsedLyrics : parseLyrics(song.lyrics);
+  if (!song?.audioFile) return;
+  const version = LyricVersions.active(song);
+  if (!version && !song.lyrics?.trim()) return;
+  const parsed = version ? LyricVersions.align(song.lyrics, version.text) : parseLyrics(song.lyrics);
   const line = parsed?.lines?.[idx];
   let targetTime = null;
   const dur = getAudioDuration();
