@@ -378,6 +378,7 @@ const state = {
   fsLyricsOpen: false,
   isBackground: false,
   libraryMode: "all",
+  advFilters: { hasLyrics: false, noLyrics: false, instrumental: false, customTranslation: false, noCover: false, bpmMin: null, bpmMax: null },
   stats: {},
   statsActiveTab: "overview",
   statsChartDays: 7,

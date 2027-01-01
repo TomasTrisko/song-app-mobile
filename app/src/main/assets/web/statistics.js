@@ -102,6 +102,22 @@ function updateSettingsStatsPreview() {
     : "Nejhranější skladby, grafy, Top interpreti a Pulse Wrapped.";
 }
 
+function formatCompactDuration(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  if (s === 0) return "";
+  if (s < 60) return "<1m";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m`;
+  const h = Math.floor(m / 60), rm = m % 60;
+  return rm > 0 ? `${h}h ${rm}m` : `${h}h`;
+}
+
+function pluralSongsCs(n) {
+  if (n === 1) return "1 skladba";
+  if (n >= 2 && n <= 4) return `${n} skladby`;
+  return `${n} skladeb`;
+}
+
 function computeStatsInsights() {
   let totSec = 0, totPlays = 0, listenedCount = 0;
   const artistMap = new Map();
@@ -111,8 +127,8 @@ function computeStatsInsights() {
     if (st.playCount > 0 || st.totalSeconds > 0) listenedCount++;
     if (st.totalSeconds > 0 || st.playCount > 0) {
       const aName = (s.artist || "").trim() || "Neznámý interpret";
-      const ca = artistMap.get(aName) || { name: aName, seconds: 0, plays: 0, songCount: 0 };
-      ca.seconds += st.totalSeconds; ca.plays += st.playCount; ca.songCount++;
+      const ca = artistMap.get(aName) || { name: aName, seconds: 0, plays: 0, songCount: 0, songs: [] };
+      ca.seconds += st.totalSeconds; ca.plays += st.playCount; ca.songCount++; ca.songs.push(s);
       artistMap.set(aName, ca);
     }
     return { song: s, ...st };
@@ -142,37 +158,84 @@ function computeStatsInsights() {
   const recentSongs = enriched.filter((x) => x.lastPlayedAt > 0).sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
   const topArtists = [...artistMap.values()].sort((a, b) => (b.seconds - a.seconds) || (b.plays - a.plays));
 
-  return { totSec, totPlays, listenedCount, streak, avgSecPerDay, peakHour, daily, hourly, topSongs, recentSongs, topArtists };
+  return { totSec, totPlays, listenedCount, streak, avgSecPerDay, peakHour, peakHourSec, daily, hourly, topSongs, recentSongs, topArtists };
+}
+
+function statsIco(path, size = 14) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 }
 
 function renderStatsSheet() {
   const ins = computeStatsInsights();
   const peakLabel = ins.peakHour >= 0 ? `${String(ins.peakHour).padStart(2, "0")}:00` : "–";
+  const vibeDesc = ins.peakHour >= 22 || (ins.peakHour >= 0 && ins.peakHour < 5) ? "Noční sova" : ins.peakHour >= 5 && ins.peakHour < 11 ? "Ranní ptáče" : ins.peakHour >= 11 && ins.peakHour < 17 ? "Denní posluchač" : ins.peakHour >= 17 ? "Večerní pohoda" : "Začínající posluchač";
+  const totalSongs = Math.max(0, state.songs.length);
+  const covPct = totalSongs > 0 ? Math.min(100, Math.round((ins.listenedCount / totalSongs) * 100)) : 0;
+  const avgStr = ins.avgSecPerDay ? formatListenMinutes(ins.avgSecPerDay) : "0m";
+  const playsFmt = ins.totPlays.toLocaleString("cs-CZ");
 
-  $("statsSummaryGrid").innerHTML = `
-    <div class="stats-tile"><span class="stats-val">${formatListenMinutes(ins.totSec)}</span><span class="stats-lbl">Celkem</span></div>
-    <div class="stats-tile"><span class="stats-val">${ins.totPlays}</span><span class="stats-lbl">Přehrání</span></div>
-    <div class="stats-tile"><span class="stats-val">${ins.streak} d</span><span class="stats-lbl">Série dní</span></div>
-    <div class="stats-tile"><span class="stats-val">${ins.avgSecPerDay ? formatListenMinutes(ins.avgSecPerDay) : "0m"}</span><span class="stats-lbl">Průměr/den</span></div>
-    <div class="stats-tile"><span class="stats-val">${peakLabel}</span><span class="stats-lbl">Špička dne</span></div>
-    <div class="stats-tile"><span class="stats-val">${ins.listenedCount}</span><span class="stats-lbl">Skladeb</span></div>
-  `;
+  const sumGrid = $("statsSummaryGrid");
+  sumGrid.classList.remove("stats-summary-compact");
+  sumGrid.innerHTML = `
+    <div class="stats-hero-card">
+      <div class="stats-hero-top">
+        <span class="stats-hero-kicker">Celkem poslechu</span>
+        <span class="stats-hero-pill">${playsFmt} přehrání</span>
+      </div>
+      <div class="stats-hero-val">${formatListenMinutes(ins.totSec)}</div>
+      <div class="stats-hero-cov">
+        <div class="stats-hero-cov-row">
+          <span>Pokrytí knihovny</span>
+          <strong>${ins.listenedCount} / ${totalSongs} • ${covPct} %</strong>
+        </div>
+        <div class="stats-hero-cov-track"><div class="stats-hero-cov-fill" style="width:${covPct}%;"></div></div>
+      </div>
+    </div>
+    <div class="stats-kpi-stack">
+      <div class="stats-kpi-card">
+        <span class="stats-kpi-ico">${statsIco('<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>')}</span>
+        <div class="stats-kpi-meta">
+          <span class="stats-kpi-val">${ins.streak} d</span>
+          <span class="stats-kpi-lbl">Série dní</span>
+        </div>
+      </div>
+      <div class="stats-kpi-card">
+        <span class="stats-kpi-ico">${statsIco('<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>')}</span>
+        <div class="stats-kpi-meta">
+          <span class="stats-kpi-val">${avgStr}</span>
+          <span class="stats-kpi-lbl">Průměr/den</span>
+        </div>
+      </div>
+      <div class="stats-kpi-card">
+        <span class="stats-kpi-ico">${statsIco('<circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/>')}</span>
+        <div class="stats-kpi-meta">
+          <span class="stats-kpi-val">${peakLabel}</span>
+          <span class="stats-kpi-lbl">${escapeHtml(vibeDesc)}</span>
+        </div>
+      </div>
+    </div>`;
 
   const top = ins.topSongs.slice(0, 10);
+  const maxSongSec = Math.max(1, top[0]?.totalSeconds || 1);
   $("statsTopList").innerHTML = top.length
-    ? top.map((x, i) => `
+    ? top.map((x, i) => {
+      const pct = Math.max(4, Math.round((x.totalSeconds / maxSongSec) * 100));
+      const rankCls = i < 3 ? ` top-${i + 1}` : "";
+      return `
       <div class="stats-song-row" data-stats-play="${escapeHtml(x.song.id)}">
-        <span class="stats-rank">#${i + 1}</span>
+        <span class="stats-rank${rankCls}">#${i + 1}</span>
         <div class="row-cover" style="width:42px;height:42px;">${renderCoverHtml(x.song, 18)}</div>
-        <div class="row-info">
+        <div class="row-info stats-row-body">
           <div class="card-title ellipsis">${escapeHtml(x.song.title)}</div>
           <div class="card-artist ellipsis">${escapeHtml(x.song.artist || "Neznámý interpret")}</div>
+          <div class="stats-mini-bar"><div class="stats-mini-bar-fill" style="width:${pct}%;"></div></div>
         </div>
-        <div style="text-align:right;flex-shrink:0;">
+        <div class="stats-row-end">
           <div class="tiny-badge time-stat">${formatListenMinutes(x.totalSeconds)}</div>
-          <div style="font-size:0.68rem;color:var(--text-muted);margin-top:3px;">${x.playCount}×</div>
+          <div class="stats-plays-sub">${x.playCount}×</div>
         </div>
-      </div>`).join("")
+      </div>`;
+    }).join("")
     : `<div class="setting-desc">Zatím tu nejsou žádná data. Pusť si pár skladeb a statistiky se začnou počítat!</div>`;
 
   const recent = ins.recentSongs.slice(0, 10);
@@ -180,7 +243,7 @@ function renderStatsSheet() {
     ? recent.map((x) => `
       <div class="stats-song-row" data-stats-play="${escapeHtml(x.song.id)}">
         <div class="row-cover" style="width:40px;height:40px;">${renderCoverHtml(x.song, 17)}</div>
-        <div class="row-info">
+        <div class="row-info stats-row-body">
           <div class="card-title ellipsis">${escapeHtml(x.song.title)}</div>
           <div class="card-artist ellipsis">${escapeHtml(x.song.artist || "Neznámý interpret")} • ${formatRelativeTime(x.lastPlayedAt)}</div>
         </div>
@@ -191,10 +254,19 @@ function renderStatsSheet() {
   const maxArtistSec = Math.max(1, ins.topArtists[0]?.seconds || 1);
   $("statsTopArtistsList").innerHTML = ins.topArtists.length ? ins.topArtists.slice(0, 10).map((a, i) => {
     const pct = Math.max(5, Math.round((a.seconds / maxArtistSec) * 100));
+    const rankCls = i < 3 ? ` top-${i + 1}` : "";
+    const avatar = typeof PulseHome !== "undefined" && PulseHome.artistAvatarHtml
+      ? PulseHome.artistAvatarHtml(a.name, a.songs, 18)
+      : renderCoverHtml(a.songs[0], 18);
     return `<div class="stats-bar-row" data-stats-artist="${escapeHtml(a.name)}">
-      <div class="stats-bar-head">
-        <span class="ellipsis" style="font-size:0.84rem;font-weight:600;"><span class="stats-rank" style="margin-right:6px;">#${i + 1}</span>${escapeHtml(a.name)}</span>
-        <span class="tiny-badge time-stat">${formatListenMinutes(a.seconds)} • ${a.plays}×</span>
+      <div class="stats-artist-row-head">
+        <span class="stats-rank${rankCls}">#${i + 1}</span>
+        <div class="stats-artist-avatar">${avatar}</div>
+        <div class="row-info stats-row-body">
+          <div class="card-title ellipsis">${escapeHtml(a.name)}</div>
+          <div class="card-artist ellipsis">${pluralSongsCs(a.songCount)} • ${a.plays}×</div>
+        </div>
+        <span class="tiny-badge time-stat">${formatListenMinutes(a.seconds)}</span>
       </div>
       <div class="stats-bar-track"><div class="stats-bar-inner" style="width:${pct}%;"></div></div>
     </div>`;
@@ -209,27 +281,64 @@ function renderStatsSheet() {
     const lbl = daysCount <= 7 ? dt.toLocaleDateString("cs-CZ", { weekday: "short" }) : `${dt.getDate()}.${dt.getMonth() + 1}.`;
     daysArr.push({ key: k, lbl, seconds: Number(v.seconds || 0), plays: Number(v.plays || 0) });
   }
+  const periodTotalSec = daysArr.reduce((a, d) => a + d.seconds, 0);
   const maxDaySec = Math.max(60, ...daysArr.map((d) => d.seconds));
-  $("statsDailyChart").innerHTML = `<div class="bar-chart">${daysArr.map((d, idx) => {
-    const hPct = d.seconds > 0 ? Math.max(6, Math.round((d.seconds / maxDaySec) * 100)) : 2;
-    const showLbl = daysCount <= 7 || idx % 6 === 0 || idx === daysArr.length - 1;
-    return `<div class="bar-col" title="${d.key}: ${formatListenMinutes(d.seconds)}"><div class="bar-fill" style="height:${hPct}%;opacity:${d.seconds > 0 ? 1 : 0.22};"></div><span class="bar-lbl">${showLbl ? escapeHtml(d.lbl) : ""}</span></div>`;
-  }).join("")}</div>`;
+  const peakDay = daysArr.reduce((best, d) => (d.seconds > (best?.seconds || 0) ? d : best), null);
+  $("statsDailyChart").innerHTML = `
+    <div class="stats-chart-meta">
+      <span class="stats-chart-stat">Za ${daysCount} dní: <strong>${formatListenMinutes(periodTotalSec)}</strong></span>
+      ${peakDay && peakDay.seconds > 0 ? `<span class="stats-chart-pill">Rekord: ${escapeHtml(peakDay.lbl)} (${formatCompactDuration(peakDay.seconds)})</span>` : ""}
+    </div>
+    <div class="stats-chart-plot">
+      <div class="stats-grid-lines"><span></span><span></span><span></span></div>
+      <div class="bar-chart daily-chart ${daysCount <= 7 ? "is-7d" : "is-30d"}">${daysArr.map((d, idx) => {
+        const isZero = d.seconds <= 0;
+        const isPeak = peakDay && d.key === peakDay.key && d.seconds > 0;
+        const hPct = isZero ? 0 : Math.max(6, Math.round((d.seconds / maxDaySec) * 100));
+        const showLbl = daysCount <= 7 || idx % 6 === 0 || idx === daysArr.length - 1;
+        return `<div class="bar-col${isZero ? " is-zero" : ""}${isPeak ? " is-peak" : ""}">
+          ${daysCount <= 7 && !isZero ? `<span class="bar-val">${formatCompactDuration(d.seconds)}</span>` : ""}
+          <div class="bar-track"><div class="bar-fill" style="height:${isZero ? 0 : hPct}%;"></div></div>
+          <span class="bar-lbl">${showLbl ? escapeHtml(d.lbl) : ""}</span>
+        </div>`;
+      }).join("")}</div>
+    </div>`;
 
   const maxHrSec = Math.max(60, ...ins.hourly);
-  $("statsHourlyChart").innerHTML = `<div class="bar-chart" style="height:88px;">${ins.hourly.map((sec, h) => {
-    const hPct = sec > 0 ? Math.max(6, Math.round((sec / maxHrSec) * 100)) : 2;
-    return `<div class="bar-col"><div class="bar-fill" style="height:${hPct}%;opacity:${sec > 0 ? 1 : 0.2};"></div><span class="bar-lbl">${h % 4 === 0 ? h : ""}</span></div>`;
-  }).join("")}</div>`;
+  $("statsHourlyChart").innerHTML = `
+    <div class="stats-chart-meta">
+      <span class="stats-chart-stat">Špička: <strong>${peakLabel}</strong>${ins.peakHourSec > 0 ? ` (${formatCompactDuration(ins.peakHourSec)})` : ""}</span>
+      <span class="stats-chart-pill">${escapeHtml(vibeDesc)}</span>
+    </div>
+    <div class="stats-chart-plot is-hourly">
+      <div class="stats-grid-lines"><span></span><span></span><span></span></div>
+      <div class="bar-chart hourly-chart">${ins.hourly.map((sec, h) => {
+        const isZero = sec <= 0;
+        const isPeak = h === ins.peakHour && sec > 0;
+        const hPct = isZero ? 0 : Math.max(5, Math.round((sec / maxHrSec) * 100));
+        return `<div class="bar-col${isZero ? " is-zero" : ""}${isPeak ? " is-peak" : ""}">
+          <div class="bar-track"><div class="bar-fill" style="height:${isZero ? 0 : hPct}%;"></div></div>
+          <span class="bar-lbl">${h % 4 === 0 ? h : ""}</span>
+        </div>`;
+      }).join("")}</div>
+    </div>`;
 
   const topSong = ins.topSongs[0], topArtist = ins.topArtists[0];
   const bpmsAll = state.songs.map((s) => Number(s.bpm || 0)).filter((v) => v > 0);
   const avgBpm = bpmsAll.length ? Math.round(bpmsAll.reduce((a, b) => a + b, 0) / bpmsAll.length) : 0;
-  const vibeDesc = ins.peakHour >= 22 || (ins.peakHour >= 0 && ins.peakHour < 5) ? "Noční sova" : ins.peakHour >= 5 && ins.peakHour < 11 ? "Ranní ptáče" : ins.peakHour >= 11 && ins.peakHour < 17 ? "Denní posluchač" : ins.peakHour >= 17 ? "Večerní pohoda" : "Začínající posluchač";
+  const topArtistAvatar = topArtist && typeof PulseHome !== "undefined" && PulseHome.artistAvatarHtml
+    ? `<div class="wrapped-mini-avatar">${PulseHome.artistAvatarHtml(topArtist.name, topArtist.songs, 16)}</div>`
+    : "";
   $("statsWrappedCard").innerHTML = `
     <div class="wrapped-card">
-      <div class="wrapped-kicker">PULSE WRAPPED • TVŮJ PŘEHLED</div>
-      <div class="wrapped-headline">${formatListenMinutes(ins.totSec)} &amp; ${ins.totPlays} přehrání</div>
+      <div class="wrapped-hero">
+        ${topSong ? `<div class="wrapped-hero-cover">${renderCoverHtml(topSong.song, 24)}</div>` : ""}
+        <div class="wrapped-hero-meta">
+          <div class="wrapped-kicker">PULSE WRAPPED • TVŮJ PŘEHLED</div>
+          <div class="wrapped-headline">${formatListenMinutes(ins.totSec)} &amp; ${playsFmt} přehrání</div>
+          <div class="wrapped-sub">${ins.listenedCount} / ${totalSongs} skladeb • Série ${ins.streak} d</div>
+        </div>
+      </div>
       <div class="wrapped-grid">
         <div class="wrapped-box">
           <div class="wrapped-box-lbl">Top skladba</div>
@@ -238,7 +347,10 @@ function renderStatsSheet() {
         </div>
         <div class="wrapped-box">
           <div class="wrapped-box-lbl">Top interpret</div>
-          <div class="wrapped-box-val ellipsis">${topArtist ? escapeHtml(topArtist.name) : "Zatím žádný"}</div>
+          <div class="wrapped-box-artist-row">
+            ${topArtistAvatar}
+            <div class="wrapped-box-val ellipsis">${topArtist ? escapeHtml(topArtist.name) : "Zatím žádný"}</div>
+          </div>
           <div class="wrapped-box-sub">${topArtist ? `${formatListenMinutes(topArtist.seconds)} • ${topArtist.plays}×` : "–"}</div>
         </div>
         <div class="wrapped-box">
@@ -258,6 +370,10 @@ function renderStatsSheet() {
   const pMap = { overview: "statsPanelOverview", artists: "statsPanelArtists", activity: "statsPanelActivity", wrapped: "statsPanelWrapped" };
   Object.entries(pMap).forEach(([k, id]) => $(id)?.classList.toggle("active", state.statsActiveTab === k));
   $("statsChartRange").querySelectorAll(".chip").forEach((b) => b.classList.toggle("active", Number(b.dataset.range) === state.statsChartDays));
+  requestAnimationFrame(() => {
+    window.SlidingPill?.update($("statsTabs"));
+    window.SlidingPill?.update($("statsChartRange"));
+  });
 }
 
 async function shareWrappedSummary() {

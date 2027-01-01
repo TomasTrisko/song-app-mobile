@@ -213,16 +213,17 @@ function setSleepTimer(mode) {
 }
 
 // Settings Category Tabs, Search & JSON Backup
-let activeSettingsTab = "lightweight";
+let activeSettingsTab = "appearance";
 function setSettingsTab(tab) {
-  activeSettingsTab = tab || "lightweight";
+  activeSettingsTab = tab || "appearance";
   const main = $("settingsMain");
   $("settingsCatTabs")?.querySelectorAll("[data-settings-tab]").forEach((b) => b.classList.toggle("active", b.dataset.settingsTab === activeSettingsTab));
   if (main) {
-    main.classList.toggle("show-all", activeSettingsTab === "all");
+    main.classList.remove("show-all");
     main.querySelectorAll("[data-settings-pane]").forEach((p) => p.classList.toggle("active", p.dataset.settingsPane === activeSettingsTab));
     main.scrollTop = 0;
   }
+  window.SlidingPill?.update($("settingsCatTabs"));
 }
 
 function filterSettingsSearch(rawQ) {
@@ -233,6 +234,10 @@ function filterSettingsSearch(rawQ) {
   if (!q) {
     main.classList.remove("searching");
     main.querySelectorAll(".search-hidden").forEach((el) => el.classList.remove("search-hidden"));
+    main.querySelectorAll("details.settings-advanced[data-search-opened='1']").forEach((d) => {
+      d.open = false;
+      delete d.dataset.searchOpened;
+    });
     if (empty) empty.style.display = "none";
     setSettingsTab(activeSettingsTab);
     return;
@@ -241,8 +246,12 @@ function filterSettingsSearch(rawQ) {
   let totalVisible = 0;
   main.querySelectorAll("[data-settings-pane]").forEach((pane) => {
     let paneHits = 0;
+    pane.querySelectorAll("details.settings-advanced").forEach((d) => {
+      d.classList.remove("search-hidden");
+      if (!d.open) d.dataset.searchOpened = "1";
+    });
     pane.querySelectorAll(".settings-card, .lw-hero-card").forEach((box) => {
-      const rows = box.querySelectorAll(".setting-row, .sleep-timer-card, .cover-grad-box");
+      const rows = box.querySelectorAll(".setting-row, .sleep-timer-card, .cover-grad-box, .form-field");
       if (rows.length) {
         let boxHits = 0;
         rows.forEach((row) => {
@@ -259,6 +268,14 @@ function filterSettingsSearch(rawQ) {
         box.classList.toggle("search-hidden", !ok);
         if (ok) paneHits++;
       }
+    });
+    pane.querySelectorAll("details.settings-advanced").forEach((d) => {
+      const innerBoxes = d.querySelectorAll(".settings-card");
+      const anyMatch = Array.from(innerBoxes).some((b) => !b.classList.contains("search-hidden"))
+        || (innerBoxes.length === 0 && (d.textContent || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").includes(q));
+      d.classList.toggle("search-hidden", !anyMatch);
+      if (anyMatch) d.open = true;
+      else if (d.dataset.searchOpened === "1") { d.open = false; delete d.dataset.searchOpened; }
     });
     pane.classList.toggle("search-hidden", paneHits === 0);
     totalVisible += paneHits;
@@ -411,6 +428,12 @@ function syncSettingsControls() {
   $("setGithubToken").value = s.githubToken || "";
   $("sortTriggerLabel").textContent = optionLabel("sortBy", s.sortBy || "newest");
   $("translateLangLabel").textContent = optionLabel("translateLang", state.selectedTranslateLang || "cs");
+  if (typeof PulseHome !== "undefined" && PulseHome.config) {
+    const cs = $("setPulseCardSize"), csl = $("setPulseCardSizeLabel"), csc = $("setPulseCompactCards");
+    if (cs) cs.value = String(PulseHome.config.size || 145);
+    if (csl) csl.textContent = PulseHome.config.customSize ? `${PulseHome.config.size} px` : "Výchozí";
+    if (csc) csc.checked = Boolean(PulseHome.config.compact);
+  }
   renderLwStatusStrip();
   renderSleepTimerUI();
 }

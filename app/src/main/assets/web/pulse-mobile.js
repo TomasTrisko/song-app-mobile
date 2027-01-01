@@ -33,7 +33,7 @@
     return inp;
   }
 
-  button(bar, 'Mobil', async () => {
+  async function openMobilePanel() {
     const root = panel('Pulse · Android');
 
     // Bluetooth
@@ -151,7 +151,9 @@
 
     await refreshStorageInfo();
     storage.textContent = $('storageDetailDesc').textContent;
-  }, 'phone');
+  }
+  window.pulseOpenMobilePanel = openMobilePanel;
+  button(bar, 'Mobil', openMobilePanel, 'phone');
 
   async function auto() {
     const { syncPcUrl: url, syncPin: pin } = state.settings;

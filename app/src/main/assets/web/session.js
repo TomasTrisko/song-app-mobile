@@ -456,6 +456,13 @@ on("mainMenuList", "click", (e) => {
   const act = btn.dataset.menu;
   closeMainMenu();
   if (act === "add-song") openAddModal();
+  if (act === "home-overview") PulseHome?.openHome?.();
+  if (act === "doctor") { if (typeof pulseDoctor === "function") pulseDoctor(); }
+  if (act === "bulk-edit") Discovery?.bulk?.();
+  if (act === "wrapped") { if (typeof pulseWrapped === "function") pulseWrapped(); }
+  if (act === "mix") { if (typeof PulseMix !== "undefined") PulseMix.settings(); }
+  if (act === "connect") { if (typeof PulseConnect !== "undefined") PulseConnect.open(); }
+  if (act === "mobile-tools") { if (typeof window.pulseOpenMobilePanel === "function") window.pulseOpenMobilePanel(); }
   if (act === "import-playlist") openPlaylistImportSheet();
   if (act === "sync-pc") openSyncSheet();
   if (act === "smart-playlist") openSmartPlaylistSheet(null);

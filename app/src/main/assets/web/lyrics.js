@@ -300,8 +300,9 @@ function renderLyricsView(song, forceRebuild = false) {
     badgeEl.className = "sync-badge " + (isLrc ? "synced" : "auto");
     badgeEl.innerHTML = isLrc ? ICONS.check(13) : ICONS.clock(13);
     badgeEl.title = isLrc ? "Synchronizované LRC lyrics" : "Automatický odhad času";
-    syncBtn.style.display = !version && song.audioFile ? "inline-flex" : "none";
-    $("syncLyricsBtnText").textContent = isLrc ? "Přesync" : "Sync";
+    syncBtn.style.display = !version && song.audioFile ? "flex" : "none";
+    const syncText = $("syncLyricsBtnText");
+    if (syncText) syncText.textContent = isLrc ? "Přesync lyrics" : "Synchronizovat lyrics";
 
     lyricsEl.innerHTML = state.parsedLyrics.lines.map((line, i) => {
       if (line.isEmpty) return `<div class="lyric-gap"></div>`;

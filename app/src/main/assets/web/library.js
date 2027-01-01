@@ -1,4 +1,121 @@
+function hasActiveAdvFilters() {
+  const f = state.advFilters;
+  if (!f) return false;
+  return Boolean(f.hasLyrics || f.noLyrics || f.instrumental || f.customTranslation || f.noCover || (f.bpmMin && f.bpmMin > 0) || (f.bpmMax && f.bpmMax > 0));
+}
+
+function countActiveAdvFilters() {
+  const f = state.advFilters;
+  if (!f) return 0;
+  let n = 0;
+  if (f.hasLyrics) n++;
+  if (f.noLyrics) n++;
+  if (f.instrumental) n++;
+  if (f.customTranslation) n++;
+  if (f.noCover) n++;
+  if ((f.bpmMin && f.bpmMin > 0) || (f.bpmMax && f.bpmMax > 0)) n++;
+  return n;
+}
+
+function getAdvFilterSignature() {
+  const f = state.advFilters;
+  if (!f || !hasActiveAdvFilters()) return "";
+  return [
+    f.hasLyrics ? "L" : "",
+    f.noLyrics ? "NL" : "",
+    f.instrumental ? "I" : "",
+    f.customTranslation ? "CT" : "",
+    f.noCover ? "NC" : "",
+    f.bpmMin ? `>=${f.bpmMin}` : "",
+    f.bpmMax ? `<=${f.bpmMax}` : "",
+  ].filter(Boolean).join(",");
+}
+
+function getAdvFilterLabel() {
+  const f = state.advFilters;
+  if (!f || !hasActiveAdvFilters()) return "";
+  const parts = [];
+  if (f.hasLyrics) parts.push("S lyrics");
+  if (f.noLyrics) parts.push("Bez lyrics");
+  if (f.instrumental) parts.push("S instrumentálem");
+  if (f.customTranslation) parts.push("S vlastním překladem");
+  if (f.noCover) parts.push("Bez obalu");
+  if (f.bpmMin && f.bpmMax) parts.push(`${f.bpmMin}–${f.bpmMax} BPM`);
+  else if (f.bpmMin) parts.push(`≥${f.bpmMin} BPM`);
+  else if (f.bpmMax) parts.push(`≤${f.bpmMax} BPM`);
+  return parts.join(", ");
+}
+
+function matchesAdvFilters(s) {
+  const f = state.advFilters;
+  if (!f || !hasActiveAdvFilters()) return true;
+  if (f.hasLyrics && !s.lyrics?.trim()) return false;
+  if (f.noLyrics && s.lyrics?.trim()) return false;
+  if (f.instrumental && !s.instrumentalFile) return false;
+  if (f.customTranslation) {
+    const hasCustom = Array.isArray(s.lyricVersions) && s.lyricVersions.some((v) => v && !v.deleted);
+    if (!hasCustom) return false;
+  }
+  if (f.noCover && s.coverFile) return false;
+  const minB = Number(f.bpmMin || 0);
+  const maxB = Number(f.bpmMax || 0);
+  if (minB > 0 || maxB > 0) {
+    const b = getValidBpm(s);
+    if (!b) return false;
+    if (minB > 0 && b < minB) return false;
+    if (maxB > 0 && b > maxB) return false;
+  }
+  return true;
+}
+
+function renderMobileArtistDirectory(container) {
+  const normA = (v) => String(v || "").trim().normalize("NFC").toLowerCase();
+  const groups = new Map();
+  for (const s of state.songs) {
+    const name = String(s.artist || "").trim().normalize("NFC");
+    const key = normA(name);
+    if (!groups.has(key)) groups.set(key, { name, songs: [], plays: 0 });
+    const g = groups.get(key);
+    g.songs.push(s);
+    g.plays += getSongStat(s.id).playCount;
+  }
+  const artists = [...groups.values()]
+    .map((g) => {
+      const song = typeof PulseHome !== "undefined" ? (PulseHome.bestArtistSong(g.songs) || g.songs[0]) : g.songs[0];
+      return { name: g.name, songs: g.songs, song, count: g.songs.length, plays: g.plays };
+    })
+    .sort((a, b) => {
+      if (!a.name || !b.name) return Number(!a.name) - Number(!b.name);
+      return a.name.localeCompare(b.name, "cs", { numeric: true, sensitivity: "base" });
+    });
+  container.className = "songs-grid artist-directory";
+  container.innerHTML = artists.length
+    ? artists.map((a) => {
+        const label = a.name || "Neznámý interpret";
+        const cntText = a.count + (a.count === 1 ? " skladba" : a.count < 5 ? " skladby" : " skladeb");
+        const avatar = typeof PulseHome !== "undefined" ? PulseHome.artistAvatarHtml(label, a.songs, 28) : renderCoverHtml(a.song, 28);
+        return `<button type="button" class="artist-tile" data-artist-song="${escapeHtml(a.song.id)}">
+          <div class="artist-portrait-wrap"><span class="artist-portrait">${avatar}</span></div>
+          <span class="card-title ellipsis">${escapeHtml(label)}</span>
+          <span class="card-artist ellipsis">${cntText} · ${a.plays}×</span>
+        </button>`;
+      }).join("")
+    : `<div class="empty-state">Zatím tu nejsou žádní interpreti.</div>`;
+}
+
 function renderLibrary() {
+  $("libraryCountLabel").textContent = `${state.songs.length} písniček`;
+  $("offlineCountLabel").textContent = String(state.songs.length);
+  const container = $("librarySongs");
+  if (state.songs.length === 0) {
+    container.className = "";
+    container.innerHTML = `<div class="empty-state">Zatím tu nejsou žádné písničky.<br/>Klepni nahoře na <strong>Přidat</strong>.</div>`;
+    return;
+  }
+  if (state.libraryMode === "artists") {
+    renderMobileArtistDirectory(container);
+    return;
+  }
   let list = sortSongsList(state.songs);
   if (state.libraryMode === "top") {
     list = [...state.songs]
@@ -14,22 +131,17 @@ function renderLibrary() {
   } else if (state.libraryMode === "instrumental") {
     list = list.filter((s) => Boolean(s.instrumentalFile));
   }
-  $("libraryCountLabel").textContent = `${state.songs.length} písniček`;
-  $("offlineCountLabel").textContent = String(state.songs.length);
-  const container = $("librarySongs");
-  if (state.songs.length === 0) {
-    container.className = "";
-    container.innerHTML = `<div class="empty-state">Zatím tu nejsou žádné písničky.<br/>Klepni nahoře na <strong>Přidat</strong>.</div>`;
-    return;
-  }
+  if (hasActiveAdvFilters()) list = list.filter(matchesAdvFilters);
   if (list.length === 0) {
     container.className = "";
-    container.innerHTML = state.libraryMode === "instrumental"
-      ? `<div class="empty-state">Zatím nemáš žádnou skladbu s nahraným instrumentálem.</div>`
-      : `<div class="empty-state">Zatím nemáš žádné přehrání pro tento filtr.<br/>Pusť si pár skladeb a objeví se zde!</div>`;
+    container.innerHTML = hasActiveAdvFilters()
+      ? `<div class="empty-state">Zadaným filtrům neodpovídá žádná skladba.</div>`
+      : state.libraryMode === "instrumental"
+        ? `<div class="empty-state">Zatím nemáš žádnou skladbu s nahraným instrumentálem.</div>`
+        : `<div class="empty-state">Zatím nemáš žádné přehrání pro tento filtr.<br/>Pusť si pár skladeb a objeví se zde!</div>`;
     return;
   }
-  if(state.libraryMode==="all")list=Discovery.order(list);
+  if (state.libraryMode === "all") list = Discovery.order(list);
   const viewMode = state.settings.viewMode || "grid";
   const useList = !showCovers() || viewMode === "list" || state.libraryMode !== "all";
   container.className = useList ? "songs-list" : "songs-grid";

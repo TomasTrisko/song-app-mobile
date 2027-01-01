@@ -42,7 +42,8 @@ function getUpcomingQueueSongs(limit = 20) {
 function renderQueueSheet() {
   const pl = state.playQueuePlaylistId ? state.playlists.find((p) => p.id === state.playQueuePlaylistId) : null;
   const filterName = !pl ? (QUEUE_FILTER_LABELS[state.playQueueFilter] || null) : null;
-  const srcName = [pl ? pl.name : "Všechny písničky", filterName].filter(Boolean).join(" • ");
+  const advLabel = !pl && typeof getAdvFilterLabel === "function" ? getAdvFilterLabel() : "";
+  const srcName = [pl ? pl.name : "Všechny písničky", filterName, advLabel || null].filter(Boolean).join(" • ");
   const bits = [srcName, state.shuffle ? "Shuffle" : null, state.repeatMode === "one" ? "Opakovat 1" : state.repeatMode === "all" ? "Opakovat vše" : null].filter(Boolean);
   $("queueSheetSource").textContent = bits.join(" • ");
 

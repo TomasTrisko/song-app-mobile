@@ -21,8 +21,7 @@ const PulseHome = (() => {
 
   const bar = document.createElement('div');
   bar.className = 'pulse-tools' + (mobile ? ' pulse-tools-mobile' : '');
-  if (mobile) library.before(bar);
-  else document.querySelector('.library-header-top').append(bar);
+  // On mobile, tools live inside the ☰ menu and Settings to eliminate the extra toolbar strip.
 
   const dialog = document.createElement('dialog');
   dialog.className = 'pulse-panel';
@@ -352,6 +351,7 @@ const PulseHome = (() => {
   return {
     mobile,
     config,
+    openHome: home,
     node,
     button,
     panel,

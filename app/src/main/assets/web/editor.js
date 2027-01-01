@@ -134,6 +134,44 @@ async function searchYoutubeTracks() {
   }
 }
 
+function setAddModalStep(step) {
+  const picker = $("addSourcePicker");
+  const backBar = $("addSourceBackBar");
+  const importBox = $("urlImportBox");
+  const details = $("songDetailsFields");
+  const saveBtn = $("saveSongBtn");
+  const manualToggle = $("addSourceManualToggleBtn");
+  if (step === "picker") {
+    if (picker) picker.style.display = "flex";
+    if (backBar) backBar.style.display = "none";
+    if (importBox) importBox.style.display = "none";
+    if (details) details.style.display = "none";
+    if (saveBtn) saveBtn.style.display = "none";
+  } else if (step === "yt-search" || step === "url") {
+    if (picker) picker.style.display = "none";
+    if (backBar) backBar.style.display = "flex";
+    if (manualToggle) { manualToggle.style.display = "inline-flex"; manualToggle.textContent = "Zobrazit všechna pole"; }
+    if (importBox) importBox.style.display = "flex";
+    if (details) details.style.display = "none";
+    if (saveBtn) saveBtn.style.display = "none";
+    setImportTab(step);
+    if (step === "url") refreshClipboardUrlPill("pasteClipboardSongBtn", "importUrlInput");
+  } else if (step === "file" || step === "details") {
+    if (picker) picker.style.display = "none";
+    if (backBar) backBar.style.display = "flex";
+    if (manualToggle) manualToggle.style.display = "none";
+    if (importBox) importBox.style.display = "none";
+    if (details) details.style.display = "flex";
+    if (saveBtn) saveBtn.style.display = "inline-flex";
+  } else {
+    if (picker) picker.style.display = "none";
+    if (backBar) backBar.style.display = "none";
+    if (importBox) importBox.style.display = "none";
+    if (details) details.style.display = "flex";
+    if (saveBtn) saveBtn.style.display = "inline-flex";
+  }
+}
+
 function openAddModal() {
   cleanupStaging();
   state.editingId = null;
@@ -146,10 +184,8 @@ function openAddModal() {
   $("saveSongBtn").textContent = "Uložit písničku";
   $("songForm").reset();
   $("bpmInput").value = "";
-  $("urlImportBox").style.display = "flex";
   $("importStatus").style.display = "none";
   $("ytSearchResults").style.display = "none"; $("ytSearchResults").innerHTML = "";
-  setImportTab("yt-search");
   $("audioFileLabel").textContent = "Vybrat audio soubor";
   if ($("instrumentalFileLabel")) $("instrumentalFileLabel").textContent = "Importovat instrumentál (Karaoke)";
   if ($("clearInstrumentalBtn")) $("clearInstrumentalBtn").style.display = "none";
@@ -157,8 +193,8 @@ function openAddModal() {
   $("coverFileLabel").textContent = "Vybrat cover obrázek";
   $("coverPreviewBox").innerHTML = ICONS.image(20);
   $("clearCoverBtn").style.display = "none";
+  setAddModalStep("picker");
   $("songModal").classList.add("open");
-  refreshClipboardUrlPill("pasteClipboardSongBtn", "importUrlInput");
 }
 
 function openEditModal(id, focusInstrumental = false) {
@@ -173,7 +209,7 @@ function openEditModal(id, focusInstrumental = false) {
   state.removeInstrumentalFlag = false;
   $("modalTitle").textContent = "Upravit písničku";
   $("saveSongBtn").textContent = "Uložit změny";
-  $("urlImportBox").style.display = "none";
+  setAddModalStep("edit");
   $("titleInput").value = song.title || "";
   $("artistInput").value = song.artist || "";
   $("albumInput").value = song.album || "";
@@ -240,6 +276,11 @@ async function importFromUrl(overrideUrl = null, autoSave = false) {
     if (autoSave && data.hasAudio) {
       await saveSong({ preventDefault() {} });
       return;
+    }
+    if (!state.editingId && $("songDetailsFields")) {
+      $("songDetailsFields").style.display = "flex";
+      if ($("saveSongBtn")) $("saveSongBtn").style.display = "inline-flex";
+      if ($("addSourceManualToggleBtn")) $("addSourceManualToggleBtn").style.display = "none";
     }
 
     const dups = findDuplicateSongs(data.title || "", data.artist || "");

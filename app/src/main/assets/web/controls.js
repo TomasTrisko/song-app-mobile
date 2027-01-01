@@ -32,15 +32,139 @@ on("libraryModeChips", "click", (e) => {
   const mode = chip.dataset.libMode || "all";
   if (state.libraryMode === mode) return;
   state.libraryMode = mode;
-  state.playQueuePlaylistId = null;
-  state.playQueueFilter = mode;
-  state.shufflePreview = [];
+  if (mode !== "artists") {
+    state.playQueuePlaylistId = null;
+    state.playQueueFilter = mode;
+    state.shufflePreview = [];
+  }
   $("libraryModeChips").querySelectorAll(".chip").forEach((c) => c.classList.toggle("active", c === chip));
+  window.SlidingPill?.update($("libraryModeChips"));
   triggerHaptic("light");
   renderLibrary();
   renderPlayer();
   if (state.npOpen) renderNowPlayingHeaderAndActions();
   if ($("queueSheet")?.classList.contains("open")) renderQueueSheet();
+});
+
+// Advanced Library Filters Sheet
+function syncAdvFilterUI() {
+  const f = state.advFilters || {};
+  const count = countActiveAdvFilters();
+  const btn = $("advFiltersBtn"), badge = $("advFilterCount"), clr = $("advFiltersClearBtn");
+  if (btn) btn.classList.toggle("active", count > 0);
+  if (badge) { badge.style.display = count > 0 ? "inline-flex" : "none"; badge.textContent = String(count); }
+  if (clr) clr.style.display = count > 0 ? "inline-flex" : "none";
+  $("advFiltersSheet")?.querySelectorAll("[data-adv-filter]").forEach((ch) => {
+    const active = Boolean(f[ch.dataset.advFilter]);
+    ch.classList.toggle("active", active);
+    ch.setAttribute("aria-pressed", String(active));
+  });
+  const minEl = $("filterBpmMin"), maxEl = $("filterBpmMax");
+  if (minEl && document.activeElement !== minEl) minEl.value = f.bpmMin ? String(f.bpmMin) : "";
+  if (maxEl && document.activeElement !== maxEl) maxEl.value = f.bpmMax ? String(f.bpmMax) : "";
+}
+function applyAdvFilterChange() {
+  state.playQueuePlaylistId = null;
+  state.playQueueFilter = state.libraryMode === "artists" ? "all" : (state.libraryMode || "all");
+  state.shufflePreview = [];
+  syncAdvFilterUI();
+  renderLibrary();
+  renderPlayer();
+  if ($("queueSheet")?.classList.contains("open")) renderQueueSheet();
+}
+function resetAdvFilters() {
+  state.advFilters = { hasLyrics: false, noLyrics: false, instrumental: false, customTranslation: false, noCover: false, bpmMin: null, bpmMax: null };
+  applyAdvFilterChange();
+}
+on("advFiltersBtn", "click", () => { triggerHaptic("light"); syncAdvFilterUI(); $("advFiltersSheet")?.classList.add("open"); });
+on("advFiltersClearBtn", "click", (e) => { e.stopPropagation(); triggerHaptic("light"); resetAdvFilters(); });
+["closeAdvFiltersBtn", "advFiltersDoneBtn"].forEach((id) => on(id, "click", () => $("advFiltersSheet")?.classList.remove("open")));
+on("advFiltersSheet", "click", (e) => {
+  if (e.target === $("advFiltersSheet")) { $("advFiltersSheet").classList.remove("open"); return; }
+  const ch = e.target.closest("[data-adv-filter]");
+  if (!ch) return;
+  triggerHaptic("light");
+  const k = ch.dataset.advFilter;
+  const next = !state.advFilters[k];
+  state.advFilters[k] = next;
+  if (next && k === "hasLyrics") state.advFilters.noLyrics = false;
+  if (next && k === "noLyrics") state.advFilters.hasLyrics = false;
+  applyAdvFilterChange();
+});
+on("advFiltersResetBtn", "click", () => { triggerHaptic("light"); resetAdvFilters(); });
+let mobBpmFilterTimer = null;
+["filterBpmMin", "filterBpmMax"].forEach((id) => on(id, "input", () => {
+  clearTimeout(mobBpmFilterTimer);
+  mobBpmFilterTimer = setTimeout(() => {
+    const minV = Number($("filterBpmMin")?.value || 0);
+    const maxV = Number($("filterBpmMax")?.value || 0);
+    state.advFilters.bpmMin = Number.isFinite(minV) && minV > 0 ? Math.round(minV) : null;
+    state.advFilters.bpmMax = Number.isFinite(maxV) && maxV > 0 ? Math.round(maxV) : null;
+    applyAdvFilterChange();
+  }, 160);
+}));
+
+// Lyrics More Actions Sheet
+on("lyricsMoreBtn", "click", () => { triggerHaptic("light"); $("lyricsMoreSheet")?.classList.add("open"); });
+on("closeLyricsMoreBtn", "click", () => $("lyricsMoreSheet")?.classList.remove("open"));
+on("lyricsMoreSheet", "click", (e) => {
+  if (e.target === $("lyricsMoreSheet")) { $("lyricsMoreSheet").classList.remove("open"); return; }
+  if (e.target.closest("button.action-item")) setTimeout(() => $("lyricsMoreSheet")?.classList.remove("open"), 0);
+});
+on("lyricsBpmTesterBtn", "click", () => {
+  const sid = state.playingId || state.selectedId;
+  if (sid) window.pulseFun?.openBpmTester(sid);
+  else showToast("Nejprve vyber skladbu.", true);
+});
+
+// Add Song Source Picker
+on("addSourcePicker", "click", (e) => {
+  const btn = e.target.closest("[data-add-source]");
+  if (!btn) return;
+  triggerHaptic("light");
+  const src = btn.dataset.addSource;
+  if (src === "playlist") {
+    closeSongModal();
+    openPlaylistImportSheet();
+    return;
+  }
+  setAddModalStep(src);
+});
+on("addSourceBackBtn", "click", () => { triggerHaptic("light"); setAddModalStep("picker"); });
+on("addSourceManualToggleBtn", "click", () => {
+  const details = $("songDetailsFields");
+  if (!details) return;
+  const show = details.style.display === "none";
+  details.style.display = show ? "flex" : "none";
+  if ($("saveSongBtn")) $("saveSongBtn").style.display = show ? "inline-flex" : "none";
+  $("addSourceManualToggleBtn").textContent = show ? "Skrýt pole" : "Zobrazit všechna pole";
+});
+
+// Unified Settings Extra Bindings
+on("settingsOpenConnectBtn", "click", () => { if (typeof PulseConnect !== "undefined") PulseConnect.open(); });
+on("settingsOpenMobileToolsBtn", "click", () => { if (typeof window.pulseOpenMobilePanel === "function") window.pulseOpenMobilePanel(); });
+on("settingsOpenBtBtn", "click", () => { if (typeof window.pulseOpenMobilePanel === "function") window.pulseOpenMobilePanel(); });
+on("settingsOpenMixBtn", "click", () => { if (typeof PulseMix !== "undefined") PulseMix.settings(); });
+on("setPulseCardSize", "input", (e) => {
+  if (typeof PulseHome === "undefined" || !PulseHome.config) return;
+  const val = Math.max(110, Math.min(210, Number(e.target.value) || 145));
+  PulseHome.config.size = val;
+  PulseHome.config.customSize = true;
+  if ($("setPulseCardSizeLabel")) $("setPulseCardSizeLabel").textContent = `${val} px`;
+  PulseHome.apply();
+});
+on("setPulseCardSizeReset", "click", () => {
+  if (typeof PulseHome === "undefined" || !PulseHome.config) return;
+  PulseHome.config.size = 145;
+  PulseHome.config.customSize = false;
+  if ($("setPulseCardSize")) $("setPulseCardSize").value = "145";
+  if ($("setPulseCardSizeLabel")) $("setPulseCardSizeLabel").textContent = "Výchozí";
+  PulseHome.apply();
+});
+on("setPulseCompactCards", "change", (e) => {
+  if (typeof PulseHome === "undefined" || !PulseHome.config) return;
+  PulseHome.config.compact = Boolean(e.target.checked);
+  PulseHome.apply();
 });
 
 // Stats Sheet
@@ -385,6 +509,12 @@ on("customSelectSheet", "click", (e) => {
 
 // Song containers
 function handleSongContainerClick(e, fromPlaylist = false) {
+  const artistTile = e.target.closest("[data-artist-song]");
+  if (artistTile) {
+    const s = getSongById(artistTile.dataset.artistSong);
+    if (s && typeof Discovery !== "undefined") Discovery.artist(s);
+    return;
+  }
   const moveBtn = e.target.closest("[data-move]");
   if (moveBtn && state.activePlaylistId) {
     e.stopPropagation();
